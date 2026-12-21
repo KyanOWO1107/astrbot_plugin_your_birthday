@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>生日日历 · AstrBot</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand-wrap">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3c.9 1 1.5 1.8 1.5 2.7a1.5 1.5 0 0 1-3 0C10.5 4.8 11.1 4 12 3z" fill="currentColor"/>
+            <path d="M12 7.2V10"/>
+            <rect x="4" y="10" width="16" height="10" rx="2.5"/>
+            <path d="M4 14.2c1.4 1.1 2.7 1.1 4 0 1.3-1.1 2.7-1.1 4 0 1.3 1.1 2.7 1.1 4 0 1.3-1.1 2.6-1.1 4 0"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title-row">
+            <h1>生日日历</h1>
+            <span id="todayPill" class="meta-pill">--</span>
+            <span id="modePill" class="meta-pill subtle">--</span>
+          </div>
+          <p class="brand-sub" id="scheduleSummary">正在连接 AstrBot 后端...</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btnAutoWish" class="pill-toggle" type="button" title="快捷开关自动生日祝福">
+          <span class="dot"></span>
+          <span id="autoWishLabel">自动祝福已关闭</span>
+        </button>
+        <button id="btnSyncIncremental" class="btn btn-primary" type="button">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          <span>增量同步</span>
+        </button>
+        <button id="btnSyncForce" class="btn btn-ghost" type="button" title="忽略本地缓存强制拉取全部允许范围内的资料">
+          <span>强制刷新</span>
+        </button>
+        <button id="btnTheme" class="btn btn-icon-only" type="button" aria-label="切换明暗主题" title="切换明暗主题">
+          <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Live Sync Progress Bar -->
+    <section id="syncBanner" class="sync-banner hidden" aria-live="polite">
+      <div class="sync-banner-top">
+        <div class="sync-banner-title">
+          <span class="spinner" id="syncSpinner"></span>
+          <strong id="syncMessage">正在同步...</strong>
+        </div>
+        <span id="syncCounter" class="tabular">0%</span>
+      </div>
+      <div class="progress-track">
+        <div id="syncProgressFill" class="progress-fill" style="width: 0%"></div>
+      </div>
+    </section>
+
+    <!-- Hero Spotlight & KPI Grid -->
+    <section class="hero-grid">
+      <div class="spotlight-card" id="spotlightCard">
+        <div class="spotlight-head">
+          <span class="eyebrow" id="spotlightEyebrow">今日寿星</span>
+          <span class="spotlight-date tabular" id="spotlightBadge">0 位</span>
+        </div>
+        <div id="spotlightBody" class="spotlight-body">
+          <div class="skeleton-line"></div>
+          <div class="skeleton-line short"></div>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">未来 7 天</span>
+          <div class="kpi-value tabular" id="kpiUpcoming7">0</div>
+          <span class="kpi-hint" id="kpiUpcoming30">30 天内 0 位</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">生日覆盖率</span>
+          <div class="kpi-value tabular" id="kpiCoverage">0%</div>
+          <div class="mini-bar"><div id="kpiCoverageBar" class="mini-bar-fill" style="width: 0%"></div></div>
+          <span class="kpi-hint" id="kpiCoverageHint">0 / 0 位已收录</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">好友 / 群聊</span>
+          <div class="kpi-value tabular" id="kpiRelations">0 / 0</div>
+          <span class="kpi-hint" id="kpiActiveHint">近期活跃 0 位</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 12-Month Distribution Strip -->
+    <section class="month-strip-card">
+      <div class="section-head">
+        <div>
+          <h2>全年月份分布</h2>
+          <p class="muted">点击任意月份可快速筛选该月寿星</p>
+        </div>
+        <button id="btnClearMonth" class="link-btn hidden" type="button">清除月份筛选</button>
+      </div>
+      <div id="monthStrip" class="month-strip" role="group" aria-label="按月份筛选"></div>
+    </section>
+
+    <!-- Main Workspace: Tabs + Filters + Cards / Groups -->
+    <section class="workspace-card">
+      <div class="workspace-header">
+        <div class="tabs" role="tablist">
+          <button class="tab active" data-tab="all" type="button">全部联系人 <span class="tab-count" id="countAll">0</span></button>
+          <button class="tab" data-tab="friends" type="button">Bot 好友 <span class="tab-count" id="countFriends">0</span></button>
+          <button class="tab" data-tab="groups" type="button">群聊成员 <span class="tab-count" id="countGroupsView">0</span></button>
+          <button class="tab" data-tab="manage-groups" type="button">群聊名单管理 <span class="tab-count" id="countManageGroups">0</span></button>
+        </div>
+      </div>
+
+      <!-- Contacts Filter Bar -->
+      <div id="contactsFilterBar" class="filter-bar">
+        <div class="search-box">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="searchInput" type="search" placeholder="搜索昵称、备注、群名片或 QQ 号..." autocomplete="off" />
+        </div>
+
+        <select id="groupSelect" class="select-ctrl" aria-label="按群聊筛选">
+          <option value="">全部群聊</option>
+        </select>
+
+        <select id="zodiacSelect" class="select-ctrl" aria-label="按星座筛选">
+          <option value="">全部星座</option>
+          <option value="白羊座">白羊座</option>
+          <option value="金牛座">金牛座</option>
+          <option value="双子座">双子座</option>
+          <option value="巨蟹座">巨蟹座</option>
+          <option value="狮子座">狮子座</option>
+          <option value="处女座">处女座</option>
+          <option value="天秤座">天秤座</option>
+          <option value="天蝎座">天蝎座</option>
+          <option value="射手座">射手座</option>
+          <option value="摩羯座">摩羯座</option>
+          <option value="水瓶座">水瓶座</option>
+          <option value="双鱼座">双鱼座</option>
+        </select>
+
+        <select id="statusSelect" class="select-ctrl" aria-label="按状态筛选">
+          <option value="all">全部状态</option>
+          <option value="has_bday">已有生日</option>
+          <option value="missing_bday">未收录 / 隐藏生日</option>
+          <option value="active">仅近期活跃</option>
+          <option value="whitelisted">仅白名单用户</option>
+          <option value="blacklisted">仅黑名单用户</option>
+        </select>
+      </div>
+
+      <!-- Contacts Grid -->
+      <div id="contactsPanel">
+        <div id="contactsMeta" class="result-meta"></div>
+        <div id="contactsGrid" class="contacts-grid"></div>
+        <div id="contactsEmpty" class="empty-state hidden">
+          <div class="empty-illustration">🎂</div>
+          <h3 id="emptyTitle">暂无符合条件的联系人</h3>
+          <p id="emptyDesc">点击右上角「增量同步」拉取好友和群聊名单；若处于白名单模式，请先前往「群聊名单管理」勾选要同步的群。</p>
+        </div>
+      </div>
+
+      <!-- Group Allow/Block List Management Panel -->
+      <div id="manageGroupsPanel" class="hidden">
+        <div class="manage-banner" id="groupModeBanner"></div>
+        <div class="filter-bar compact">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="groupSearchInput" type="search" placeholder="搜索群名或群号..." autocomplete="off" />
+          </div>
+        </div>
+        <div id="groupsManageList" class="groups-manage-grid"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Slide-over Member Detail & Edit Drawer -->
+  <div id="drawerBackdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+  <aside id="memberDrawer" class="drawer hidden" role="dialog" aria-modal="true" aria-labelledby="drawerName">
+    <div class="drawer-header">
+      <div class="drawer-user">
+        <div id="drawerAvatar" class="avatar-lg"></div>
+        <div>
+          <h2 id="drawerName">--</h2>
+          <p id="drawerSub" class="muted tabular">--</p>
+        </div>
+      </div>
+      <button id="btnCloseDrawer" class="btn btn-icon-only" type="button" aria-label="关闭抽屉">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="drawer-body">
+      <div class="drawer-section">
+        <div class="drawer-section-head">
+          <h3>生日资料与状态</h3>
+          <button id="btnRefreshSingle" class="link-btn" type="button">从 OneBot 重新拉取</button>
+        </div>
+        <div id="drawerStatusChips" class="chip-row"></div>
+        <p id="drawerBio" class="drawer-bio muted"></p>
+      </div>
+
+      <div class="drawer-section">
+        <h3>手动补录 / 修正生日</h3>
+        <p class="muted small">QQ 隐藏生日或资料不准时，可在此手动设置；后台同步不会覆盖手动记录。</p>
+        <form id="manualBdayForm" class="bday-form">
+          <div class="form-row-3">
+            <label>
+              <span>年份（可选）</span>
+              <input id="inputYear" type="number" min="1900" max="2100" placeholder="如 2002" />
+            </label>
+            <label>
+              <span>月份 *</span>
+              <input id="inputMonth" type="number" min="1" max="12" required placeholder="1~12" />
+            </label>
+            <label>
+              <span>日期 *</span>
+              <input id="inputDay" type="number" min="1" max="31" required placeholder="1~31" />
+            </label>
+          </div>
+          <label>
+            <span>备注（可选）</span>
+            <input id="inputNote" type="text" maxlength="120" placeholder="例如：本人告知、农历换算等" />
+          </label>
+          <div class="form-actions">
+            <button class="btn btn-primary" type="submit">保存生日</button>
+            <button id="btnClearManual" class="btn btn-ghost" type="button">清除手动覆写</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="drawer-section">
+        <h3>黑白名单快捷设置</h3>
+        <p class="muted small">变更将直接同步保存至 AstrBot 插件配置。</p>
+        <div id="drawerListActions" class="list-action-grid"></div>
+      </div>
+
+      <div class="drawer-section">
+        <h3>共同群聊与活跃度</h3>
+        <div id="drawerGroupsList" class="drawer-groups"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Toast Notification -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,257 @@
+{
+  "enable_auto_wish": {
+    "description": "启用自动生日祝福（安全默认关闭）",
+    "type": "bool",
+    "default": false,
+    "hint": "为避免初次安装或尚未配置好黑白名单时误发消息，默认关闭。请在确认群/好友名单和祝福模板后再手动开启。"
+  },
+  "schedule": {
+    "description": "祝福时间与触发策略",
+    "type": "object",
+    "hint": "配置每日定时祝福的时间、时区、防风控发送间隔与闰年策略。",
+    "items": {
+      "wish_time": {
+        "description": "每日触发时间（HH:MM）",
+        "type": "string",
+        "default": "09:00",
+        "hint": "24 小时制，例如 00:05 或 09:00。"
+      },
+      "timezone": {
+        "description": "时区名称",
+        "type": "string",
+        "default": "Asia/Shanghai",
+        "hint": "标准 IANA 时区名，如 Asia/Shanghai、Asia/Tokyo、UTC。"
+      },
+      "trigger_window_minutes": {
+        "description": "触发时间容忍窗口（分钟）",
+        "type": "int",
+        "default": 30,
+        "hint": "仅在每日设定时间之后的该窗口内执行自动祝福；若错过窗口当天不再补发，防止晚些时候重启插件误触发整日推送。设为 0 表示全天任意时间补发。"
+      },
+      "send_interval_seconds": {
+        "description": "多条祝福发送间隔（秒）",
+        "type": "float",
+        "default": 2.5,
+        "hint": "同时需要向多个群或多位好友发祝福时的最小间隔，降低风控风险。"
+      },
+      "leap_day_policy": {
+        "description": "闰年 2 月 29 日在平年的处理方式",
+        "type": "string",
+        "default": "feb_28",
+        "options": ["feb_28", "mar_01", "skip"],
+        "labels": ["2 月 28 日提前祝福", "3 月 1 日顺延祝福", "平年跳过"],
+        "hint": "仅影响生日为 2 月 29 日的用户在非闰年的触发日期。"
+      }
+    }
+  },
+  "channels": {
+    "description": "发送渠道与黑白名单",
+    "type": "object",
+    "hint": "群聊与私聊独立控制，默认均采用白名单模式，防止向无关群或好友发送祝福。",
+    "items": {
+      "enable_group_wish": {
+        "description": "允许群聊发送生日祝福",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后将在符合名单条件的群聊中发送祝福；同群多人生日时自动合并为一条消息且不单独 @。"
+      },
+      "group_list_mode": {
+        "description": "群聊名单模式",
+        "type": "string",
+        "default": "whitelist",
+        "options": ["whitelist", "blacklist", "all"],
+        "labels": ["仅白名单群（推荐）", "排除黑名单群", "全部群聊"],
+        "hint": "设为“仅白名单群”时，不仅只向白名单群发祝福，资料同步也默认只扫描白名单群成员。"
+      },
+      "group_whitelist": {
+        "description": "群聊白名单（群号列表）",
+        "type": "list",
+        "default": [],
+        "hint": "填写允许同步与发送生日祝福的群号，也可直接在“生日日历”WebUI 中快捷勾选。"
+      },
+      "group_blacklist": {
+        "description": "群聊黑名单（群号列表）",
+        "type": "list",
+        "default": [],
+        "hint": "在黑名单模式下跳过这些群。"
+      },
+      "group_at_single_user": {
+        "description": "群聊仅 1 人过生日时是否 @ 寿星",
+        "type": "bool",
+        "default": false,
+        "hint": "默认关闭（不单独 @）；同群多人同时过生日时始终合并为一条消息且不单独 @。"
+      },
+      "enable_private_wish": {
+        "description": "允许私聊好友发送生日祝福",
+        "type": "bool",
+        "default": false,
+        "hint": "独立于群聊祝福。若某用户既是白名单好友又在启用群中，两边将按各自配置分别发送。"
+      },
+      "private_list_mode": {
+        "description": "私聊好友名单模式",
+        "type": "string",
+        "default": "whitelist",
+        "options": ["whitelist", "blacklist", "all"],
+        "labels": ["仅白名单好友（推荐）", "排除黑名单好友", "全部好友"],
+        "hint": "设为“仅白名单好友”时，私聊同步与祝福均仅针对私聊白名单与全局用户白名单中的好友。"
+      },
+      "private_whitelist": {
+        "description": "私聊好友白名单（QQ 号列表）",
+        "type": "list",
+        "default": [],
+        "hint": "填写允许私聊祝福的好友 QQ 号。"
+      },
+      "private_blacklist": {
+        "description": "私聊好友黑名单（QQ 号列表）",
+        "type": "list",
+        "default": [],
+        "hint": "在黑名单模式下跳过这些好友的私聊祝福。"
+      },
+      "user_whitelist": {
+        "description": "全局用户白名单（QQ 号列表）",
+        "type": "list",
+        "default": [],
+        "hint": "重点关注的用户 QQ 号：支持豁免“近期活跃度”限制，并在私聊白名单模式下自动包含。"
+      },
+      "user_blacklist": {
+        "description": "全局用户黑名单（QQ 号列表）",
+        "type": "list",
+        "default": [],
+        "hint": "无论群聊还是私聊均跳过祝福，适合屏蔽其他 Bot 账号或免打扰对象。"
+      }
+    }
+  },
+  "activity": {
+    "description": "近期活跃度过滤",
+    "type": "object",
+    "hint": "只为近期活跃用户送上祝福。群成员结合 OneBot last_sent_time 与本地消息记录；好友结合私聊互动与共同群活跃记录。",
+    "items": {
+      "enable_activity_filter": {
+        "description": "启用近期活跃度过滤",
+        "type": "bool",
+        "default": true,
+        "hint": "关闭后不再限制活跃度，符合名单的所有寿星都会收到祝福。"
+      },
+      "active_days": {
+        "description": "近期活跃天数阈值（天）",
+        "type": "int",
+        "default": 30,
+        "hint": "仅当用户在最近 N 天内有发言或互动记录时才触发祝福。"
+      },
+      "whitelist_bypass_activity": {
+        "description": "全局用户白名单豁免活跃度检查",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后，在全局用户白名单中的重要好友即使近期未发言也能按时收到祝福。"
+      }
+    }
+  },
+  "wish_content": {
+    "description": "祝福文案与 LLM 设置",
+    "type": "object",
+    "hint": "选择固定模板或调用 AstrBot 配置的 LLM Provider 生成个性化生日祝福。",
+    "items": {
+      "mode": {
+        "description": "祝福生成方式",
+        "type": "string",
+        "default": "fixed",
+        "options": ["fixed", "llm"],
+        "labels": ["固定文本模板", "LLM 智能生成"],
+        "hint": "使用 LLM 模式时请确保已选择有效的 LLM Provider；若调用异常可自动降级到固定模板。"
+      },
+      "llm_provider_id": {
+        "description": "用于生成祝福的 LLM Provider",
+        "type": "string",
+        "default": "",
+        "_special": "select_provider",
+        "hint": "从 AstrBot 已配置的大模型提供商中选择；留空则尝试使用系统默认对话模型。"
+      },
+      "llm_system_prompt": {
+        "description": "LLM 系统提示词（人设与风格）",
+        "type": "text",
+        "default": "你是一位温暖、真诚、略带俏皮感的群友/好友，擅长用自然不油腻的中文送上生日祝福。回复请直接输出祝福正文，不要包含解释、前缀或引号，控制在 80 字以内。",
+        "hint": "定义生成生日祝福时的语气、长度与风格约束。"
+      },
+      "llm_user_prompt_single": {
+        "description": "单人生日 LLM 提示词模板",
+        "type": "text",
+        "default": "今天是 {display_name} 的生日（{birthday_text}{age_hint}{zodiac_hint}），发送场景：{scene_desc}。请为 TA 写一段真诚自然的中文生日祝福，不要生硬提及系统或数据库。",
+        "hint": "可用变量：{display_name}, {nickname}, {card}, {age}, {age_hint}, {zodiac}, {zodiac_hint}, {birthday_text}, {group_name}, {scene_desc}。"
+      },
+      "llm_user_prompt_group_multi": {
+        "description": "同群多人生日合并 LLM 提示词模板",
+        "type": "text",
+        "default": "今天群「{group_name}」里有 {count} 位群友同时过生日，分别是：{names_list}（详细：{members_summary}）。请写一段欢快温暖的群聊合并生日祝福，用一条消息同时向大家送上祝贺，不需要使用 @ 符号，控制在 120 字以内。",
+        "hint": "同群多人生日时将所有寿星合并为一条消息生成。可用变量：{group_name}, {count}, {names_list}, {members_summary}。"
+      },
+      "llm_fallback_to_fixed": {
+        "description": "LLM 生成失败时自动回退到固定模板",
+        "type": "bool",
+        "default": true,
+        "hint": "推荐开启，避免网络或模型波动导致错过生日祝福。"
+      },
+      "fixed_templates_single": {
+        "description": "单人生日固定模板列表（随机抽取）",
+        "type": "list",
+        "default": [
+          "🎂 祝 {display_name} 生日快乐！{age_hint}愿新的一岁平安喜乐，万事顺意，每天都有好心情✨",
+          "🎉 今天是 {display_name} 的生日！祝你生日快乐，岁岁常欢愉，年年皆胜意🎈",
+          "🌟 Happy Birthday to {display_name}！愿你新的一岁所遇皆温柔，所行皆坦途🎂"
+        ],
+        "hint": "支持变量：{display_name}, {nickname}, {card}, {age}, {age_hint}, {zodiac}, {birthday_text}, {group_name}。"
+      },
+      "fixed_templates_group_multi": {
+        "description": "同群多人生日合并模板列表（随机抽取）",
+        "type": "list",
+        "default": [
+          "🎂🎉 今天群里一共有 {count} 位寿星过生日！祝 {names_list} 生日快乐，愿大家新的一岁平安顺遂、开心常伴✨",
+          "🎈✨ 双倍甚至多倍的快乐！今天是 {names_list} 的生日，祝各位寿星生日快乐，万事胜意🎂"
+        ],
+        "hint": "同群多人生日时合并发送一条。支持变量：{group_name}, {count}, {names_list}, {members_summary}。"
+      }
+    }
+  },
+  "sync": {
+    "description": "OneBot 资料同步与防风控",
+    "type": "object",
+    "hint": "通过 aiocqhttp 适配器获取好友、群成员与生日资料，默认限速缓存以防触发风控。",
+    "items": {
+      "platform_id": {
+        "description": "指定 OneBot 平台实例 ID（可选）",
+        "type": "string",
+        "default": "",
+        "hint": "留空则自动适配当前所有在线的 aiocqhttp（OneBot v11）平台实例。"
+      },
+      "respect_whitelist_on_sync": {
+        "description": "白名单模式下仅同步白名单对象详情",
+        "type": "bool",
+        "default": true,
+        "hint": "推荐开启！仍会轻量同步群列表和好友列表以供 WebUI 挑选，但仅对白名单内的群成员与好友调用 get_stranger_info 查询生日，大幅减少请求量。"
+      },
+      "enable_auto_sync": {
+        "description": "启用后台定期增量同步",
+        "type": "bool",
+        "default": true,
+        "hint": "按间隔自动增量同步群列表、好友列表和过期生日资料；不会主动发送任何消息。"
+      },
+      "sync_interval_hours": {
+        "description": "自动同步间隔（小时）",
+        "type": "int",
+        "default": 24,
+        "hint": "建议 12~48 小时。"
+      },
+      "profile_cache_days": {
+        "description": "个人生日资料缓存天数（天）",
+        "type": "int",
+        "default": 7,
+        "hint": "增量同步时，距上次拉取不超过该天数的用户不会重复调用 get_stranger_info。"
+      },
+      "request_delay_ms": {
+        "description": "单次资料请求间隔（毫秒）",
+        "type": "int",
+        "default": 400,
+        "hint": "每次调用 get_stranger_info 后的停顿毫秒数，建议 300~1000ms。"
+      }
+    }
+  }
+}

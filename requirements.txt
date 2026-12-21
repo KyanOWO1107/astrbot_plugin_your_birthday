@@ -1,0 +1,1 @@
+# 本插件仅依赖 Python 标准库与 AstrBot 内置运行环境（aiocqhttp / astrbot.api），无需安装额外第三方包。
