@@ -15,7 +15,55 @@
     groupSearch: "",
     drawerUserId: null,
     syncPollTimer: null,
+    userOverrodeTheme: false,
   };
+
+  // ---- Sandbox-safe Storage & Confirm Modal ----
+  function safeStorageGet(key) {
+    try {
+      return window.localStorage ? window.localStorage.getItem(key) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function safeStorageSet(key, value) {
+    try {
+      if (window.localStorage) window.localStorage.setItem(key, value);
+    } catch (_) {
+      // Sandboxed iframe without allow-same-origin blocks localStorage; ignore safely.
+    }
+  }
+
+  function askConfirm(title, message) {
+    return new Promise((resolve) => {
+      const backdrop = document.getElementById("confirmModalBackdrop");
+      const titleEl = document.getElementById("confirmModalTitle");
+      const msgEl = document.getElementById("confirmModalMessage");
+      const btnOk = document.getElementById("btnConfirmOk");
+      const btnCancel = document.getElementById("btnConfirmCancel");
+
+      titleEl.textContent = title;
+      msgEl.textContent = message;
+      backdrop.classList.remove("hidden");
+
+      const cleanup = (result) => {
+        backdrop.classList.add("hidden");
+        btnOk.removeEventListener("click", onOk);
+        btnCancel.removeEventListener("click", onCancel);
+        backdrop.removeEventListener("click", onBackdrop);
+        resolve(result);
+      };
+      const onOk = () => cleanup(true);
+      const onCancel = () => cleanup(false);
+      const onBackdrop = (ev) => {
+        if (ev.target === backdrop) cleanup(false);
+      };
+      btnOk.addEventListener("click", onOk);
+      btnCancel.addEventListener("click", onCancel);
+      backdrop.addEventListener("click", onBackdrop);
+    });
+  }
 
   // ---- AstrBot Plugin View Bridge (compatible with AstrBotPluginView & AstrBotPluginPage) ----
   function getBridge() {
@@ -23,11 +71,13 @@
   }
 
   async function unwrapResponse(res) {
-    if (res && typeof res === "object" && "ok" in res) {
-      return res;
-    }
-    if (res && typeof res === "object" && "data" in res && res.data && typeof res.data === "object" && "ok" in res.data) {
-      return res.data;
+    if (res && typeof res === "object") {
+      if ("ok" in res) return res;
+      if (res.data && typeof res.data === "object") {
+        if ("ok" in res.data) return res.data;
+        if ("contacts" in res.data && "stats" in res.data) return { ok: true, data: res.data };
+      }
+      if ("contacts" in res && "stats" in res) return { ok: true, data: res };
     }
     return res;
   }
@@ -106,21 +156,32 @@
 
   // ---- Theme ----
   function initTheme() {
-    const saved = localStorage.getItem("your_birthday_theme");
+    const saved = safeStorageGet("your_birthday_theme");
     const preferDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
     const theme = saved || (preferDark ? "dark" : "light");
-    applyTheme(theme);
+    applyTheme(theme, false);
   }
 
-  function applyTheme(theme) {
+  function applyTheme(theme, persist = true) {
     document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("your_birthday_theme", theme);
+    if (persist) {
+      safeStorageSet("your_birthday_theme", theme);
+    }
     const icon = document.getElementById("themeIcon");
     if (!icon) return;
     if (theme === "dark") {
       icon.innerHTML = '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>';
     } else {
       icon.innerHTML = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>';
+    }
+  }
+
+  function syncThemeFromHostContext(ctx) {
+    if (!ctx || typeof ctx !== "object" || state.userOverrodeTheme) return;
+    if (typeof ctx.isDark === "boolean") {
+      applyTheme(ctx.isDark ? "dark" : "light", false);
+    } else if (ctx.theme === "dark" || ctx.theme === "light") {
+      applyTheme(ctx.theme, false);
     }
   }
 
@@ -657,13 +718,18 @@
   // ---- Event Bindings ----
   function bindEvents() {
     document.getElementById("btnTheme").addEventListener("click", () => {
+      state.userOverrodeTheme = true;
       const curr = document.documentElement.getAttribute("data-theme") || "light";
-      applyTheme(curr === "dark" ? "light" : "dark");
+      applyTheme(curr === "dark" ? "light" : "dark", true);
     });
 
     document.getElementById("btnSyncIncremental").addEventListener("click", () => triggerSync({ force: false }));
-    document.getElementById("btnSyncForce").addEventListener("click", () => {
-      if (window.confirm("强制刷新将忽略缓存重新向 OneBot 拉取当前允许范围内的用户资料，可能需要较长时间，确定继续吗？")) {
+    document.getElementById("btnSyncForce").addEventListener("click", async () => {
+      const ok = await askConfirm(
+        "确认强制刷新资料？",
+        "强制刷新将忽略本地缓存，重新向 OneBot 拉取当前允许范围内的用户生日资料，可能需要较长时间。"
+      );
+      if (ok) {
         triggerSync({ force: true });
       }
     });
@@ -672,8 +738,9 @@
       if (!state.overview) return;
       const nextState = !state.overview.config.enable_auto_wish;
       if (nextState) {
-        const ok = window.confirm(
-          "确认开启「自动生日祝福」吗？\n开启后将在每日设定时间窗口内向符合黑白名单与活跃条件的寿星发送消息。"
+        const ok = await askConfirm(
+          "确认开启自动生日祝福？",
+          "开启后将在每日设定时间窗口内，向符合黑白名单与活跃条件的寿星自动发送生日祝福。"
         );
         if (!ok) return;
       }
@@ -821,18 +888,41 @@
   }
 
   // ---- Init ----
+  function reportFatal(err) {
+    const msg = (err && err.message) ? err.message : String(err || "未知错误");
+    const el = document.getElementById("scheduleSummary");
+    if (el) el.textContent = `初始化失败：${msg}`;
+    try {
+      showToast(`初始化失败：${msg}`, true);
+    } catch (_) {}
+  }
+
+  window.addEventListener("error", (ev) => reportFatal(ev.error || ev.message));
+  window.addEventListener("unhandledrejection", (ev) => reportFatal(ev.reason));
+
   async function boot() {
-    initTheme();
-    bindEvents();
-    const bridge = getBridge();
-    if (bridge && typeof bridge.ready === "function") {
-      try {
-        await bridge.ready();
-      } catch (err) {
-        console.warn("Bridge ready warning:", err);
+    try {
+      initTheme();
+      bindEvents();
+      const bridge = getBridge();
+      if (bridge && typeof bridge.ready === "function") {
+        try {
+          const ctx = await Promise.race([
+            bridge.ready(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("AstrBot Bridge 初始化超时")), 8000)),
+          ]);
+          syncThemeFromHostContext(ctx);
+          if (typeof bridge.onContext === "function") {
+            bridge.onContext((nextCtx) => syncThemeFromHostContext(nextCtx));
+          }
+        } catch (err) {
+          console.warn("Bridge ready warning:", err);
+        }
       }
+      await loadOverview();
+    } catch (err) {
+      reportFatal(err);
     }
-    await loadOverview();
   }
 
   boot();

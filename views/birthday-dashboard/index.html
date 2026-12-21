@@ -247,6 +247,18 @@
     </div>
   </aside>
 
+  <!-- In-page Confirm Modal (sandbox-safe replacement for window.confirm) -->
+  <div id="confirmModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+    <div class="modal-card">
+      <h3 id="confirmModalTitle">确认操作</h3>
+      <p id="confirmModalMessage" class="muted"></p>
+      <div class="modal-actions">
+        <button id="btnConfirmCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="btnConfirmOk" class="btn btn-primary" type="button">确认</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
