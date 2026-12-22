@@ -118,6 +118,14 @@ class TestBirthdayPlugin(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(schema["channels"]["items"]["group_at_single_user"]["default"])
         self.assertEqual(schema["wish_content"]["items"]["llm_provider_id"]["_special"], "select_provider")
 
+        # Verify metadata.yaml declares AstrBot version requirement, OneBot platform, and logo.png exists
+        root_dir = Path(__file__).resolve().parent.parent
+        meta_text = (root_dir / "metadata.yaml").read_text(encoding="utf-8")
+        self.assertIn("astrbot_version:", meta_text)
+        self.assertIn("support_platforms:", meta_text)
+        self.assertIn("- aiocqhttp", meta_text)
+        self.assertTrue((root_dir / "logo.png").is_file())
+
         cfg = PluginConfig(FakeAstrBotConfig())
         self.assertFalse(cfg.enable_auto_wish)
         self.assertEqual(cfg.group_list_mode, "whitelist")
