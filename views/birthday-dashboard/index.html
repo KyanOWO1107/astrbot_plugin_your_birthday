@@ -34,6 +34,10 @@
           <span class="dot"></span>
           <span id="autoWishLabel">自动祝福已关闭</span>
         </button>
+        <button id="btnOpenTriggerModal" class="btn btn-ghost" type="button" title="预览或立即手动触发今日生日祝福">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+          <span>手动祝福</span>
+        </button>
         <button id="btnSyncIncremental" class="btn btn-primary" type="button">
           <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
           <span>增量同步</span>
@@ -235,6 +239,19 @@
       </div>
 
       <div class="drawer-section">
+        <h3>手动发送生日祝福</h3>
+        <p class="muted small">可先预览当前模板或 LLM 生成效果，确认后再定向发送（不受自动祝福总开关与日期限制）。</p>
+        <div class="manual-wish-controls">
+          <select id="drawerWishTarget" class="select-ctrl" aria-label="选择祝福发送目标"></select>
+          <div class="form-actions">
+            <button id="btnDrawerWishPreview" class="btn btn-ghost btn-sm" type="button">预览文案</button>
+            <button id="btnDrawerWishSend" class="btn btn-primary btn-sm" type="button">立即发送祝福</button>
+          </div>
+          <div id="drawerWishPreviewBox" class="wish-preview-box hidden"></div>
+        </div>
+      </div>
+
+      <div class="drawer-section">
         <h3>黑白名单快捷设置</h3>
         <p class="muted small">变更将直接同步保存至 AstrBot 插件配置。</p>
         <div id="drawerListActions" class="list-action-grid"></div>
@@ -246,6 +263,30 @@
       </div>
     </div>
   </aside>
+
+  <!-- Manual Trigger Today Wishes Modal -->
+  <div id="triggerModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="triggerModalTitle">
+    <div class="modal-card modal-wide">
+      <div class="drawer-section-head">
+        <h3 id="triggerModalTitle">手动触发今日生日祝福</h3>
+        <button id="btnCloseTriggerModal" class="btn btn-icon-only" type="button" aria-label="关闭弹窗">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <p class="muted small" style="margin:0">
+        手动触发不受「自动祝福总开关」和每日时间窗口限制，仍严格遵守群/私聊黑白名单与近期活跃过滤规则；同群多人生日自动合并为一条。
+      </p>
+      <label class="checkbox-row">
+        <input id="chkTriggerForce" type="checkbox" />
+        <span>强制重发（忽略今日已发送防重记录）</span>
+      </label>
+      <div class="modal-actions" style="justify-content:flex-start">
+        <button id="btnTriggerPreview" class="btn btn-ghost" type="button">预览今日待发</button>
+        <button id="btnTriggerSend" class="btn btn-primary" type="button">立即发送祝福</button>
+      </div>
+      <div id="triggerResultArea" class="trigger-result-area hidden"></div>
+    </div>
+  </div>
 
   <!-- In-page Confirm Modal (sandbox-safe replacement for window.confirm) -->
   <div id="confirmModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">

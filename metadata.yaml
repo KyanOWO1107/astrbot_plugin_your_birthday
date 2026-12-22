@@ -1,7 +1,7 @@
 name: astrbot_plugin_your_birthday
 display_name: 你的生日
 author: Kyan
-version: "1.0.0"
+version: "1.1.0"
 desc: 基于 OneBot 获取好友及群成员生日数据，支持定时自动送上生日祝福（固定模板 / LLM）、黑白名单与近期活跃过滤，以及 AstrBot 内嵌 WebUI 生日日历面板。
 repo: "https://github.com/KyanOWO1107/astrbot_plugin_your_birthday"
 

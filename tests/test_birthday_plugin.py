@@ -419,6 +419,92 @@ class TestBirthdayPlugin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ov["month_counts"][11], 1)
         self.assertEqual(ov["today_birthdays"][0]["display_name"], "小A")
 
+    async def test_manual_trigger_and_single_user_wish(self):
+        raw_cfg = FakeAstrBotConfig(
+            {
+                "enable_auto_wish": False,  # Even when auto wish is OFF, manual trigger works
+                "schedule": {"send_interval_seconds": 0},
+                "channels": {
+                    "enable_group_wish": True,
+                    "group_list_mode": "whitelist",
+                    "group_whitelist": ["2001"],
+                    "enable_private_wish": False,
+                },
+                "activity": {"enable_activity_filter": False},
+                "wish_content": {"mode": "fixed"},
+            }
+        )
+        cfg = PluginConfig(raw_cfg)
+        now_dt = datetime.now(cfg.tzinfo)
+        today = now_dt.date()
+        now_ts = int(now_dt.timestamp())
+
+        client = FakeOneBotClient()
+        ctx = FakeContext([FakePlatformInst("qq_main", client)])
+        syncer = OneBotBirthdaySyncer(ctx, cfg, self.storage, self.logger, sleep_fn=_no_sleep)
+        wisher = BirthdayWisher(ctx, cfg, self.storage, self.logger, sleep_fn=_no_sleep)
+        api = BirthdayWebAPI(
+            context=ctx,
+            config=cfg,
+            storage=self.storage,
+            syncer=syncer,
+            wisher=wisher,
+            logger=self.logger,
+        )
+        api.register_routes()
+        self.assertGreaterEqual(len(ctx.registered_routes), 9)
+
+        self.storage.replace_groups("qq_main", [{"group_id": 2001, "group_name": "测试群", "member_count": 2}], now_ts)
+        self.storage.replace_group_members(
+            "qq_main",
+            "2001",
+            [
+                {"user_id": 1001, "nickname": "Alice", "card": "小爱", "last_sent_time": now_ts},
+                {"user_id": 1002, "nickname": "Bob", "card": "小博", "last_sent_time": now_ts},
+            ],
+            now_ts,
+        )
+        self.storage.replace_friends("qq_main", [{"user_id": 1002, "nickname": "Bob", "remark": "阿博"}], now_ts)
+        self.storage.update_user_profile("1001", birthday_month=today.month, birthday_day=today.day, now_ts=now_ts)
+
+        # 1. Dry-run preview does not send messages or write logs
+        prev = await api.handle_wish_trigger({"dry_run": True, "force": False})
+        self.assertEqual(prev["body"]["status"], "ok")
+        self.assertTrue(prev["body"]["data"]["dry_run"])
+        self.assertEqual(prev["body"]["data"]["sent_groups"], 1)
+        self.assertEqual(len(prev["body"]["data"]["items"]), 1)
+        self.assertEqual(client.calls, [])
+
+        # 2. Real manual trigger sends once and records wish log
+        sent = await api.handle_wish_trigger({"dry_run": False, "force": False})
+        self.assertEqual(sent["body"]["data"]["sent_groups"], 1)
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(client.calls[0][0], "send_group_msg")
+
+        # 3. Second non-force trigger skips already wished today
+        sent2 = await api.handle_wish_trigger({"dry_run": False, "force": False})
+        self.assertEqual(sent2["body"]["data"]["sent_groups"], 0)
+        self.assertEqual(len(client.calls), 1)
+
+        # 4. Force trigger resends ignoring today's dedup log
+        forced = await api.handle_wish_trigger({"dry_run": False, "force": True})
+        self.assertEqual(forced["body"]["data"]["sent_groups"], 1)
+        self.assertEqual(len(client.calls), 2)
+
+        # 5. Manual wish to a specific user (even without stored birthday) - preview then send
+        u_prev = await api.handle_wish_user({"user_id": "1002", "channel": "private", "dry_run": True})
+        self.assertEqual(u_prev["body"]["status"], "ok")
+        self.assertTrue(u_prev["body"]["data"]["dry_run"])
+        self.assertIn("阿博", u_prev["body"]["data"]["message"])
+        self.assertEqual(len(client.calls), 2)
+
+        u_send = await api.handle_wish_user({"user_id": "1002", "channel": "private", "dry_run": False})
+        self.assertEqual(u_send["body"]["status"], "ok")
+        self.assertTrue(u_send["body"]["data"]["sent"])
+        self.assertEqual(len(client.calls), 3)
+        self.assertEqual(client.calls[-1][0], "send_private_msg")
+        self.assertEqual(client.calls[-1][1]["user_id"], 1002)
+
 
 if __name__ == "__main__":
     unittest.main()

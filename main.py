@@ -60,6 +60,7 @@ class YourBirthdayPlugin(Star):
             config=self.plugin_config,
             storage=self.storage,
             syncer=self.syncer,
+            wisher=self.wisher,
             logger=logger,
         )
         self.web_api.register_routes()
@@ -182,5 +183,93 @@ class YourBirthdayPlugin(Star):
             return
         asyncio.create_task(self.syncer.sync_all(force=force), name="your_birthday_cmd_sync")
         yield event.plain_result(
-            f"已开始{'强制' if force else '增量'}同步 OneBot 生日资料，可在 AstrBot WebUI「生日日历」查看实时进度。"
+            f"已开始{'强制' if force else '增量'}同步 OneBot 生日资料，可在 AstrBot WebUI「你的生日」查看实时进度。"
         )
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @birthday_group.command("trigger")
+    async def cmd_trigger(self, event: AstrMessageEvent, mode: str = ""):
+        """管理员手动触发今日生日祝福：支持 /birthday trigger [preview|force]。"""
+        flag = str(mode or "").strip().lower()
+        dry_run = flag in {"preview", "dry", "test"}
+        force = flag in {"force", "resend"}
+
+        summary = await self.wisher.run_daily_wishes(dry_run=dry_run, force=force)
+        items = summary.get("items") or []
+        errors = summary.get("errors") or []
+
+        if not items and not errors:
+            hint = "（如今天已发送过，可附加 force 强制重发）" if not force else ""
+            yield event.plain_result(
+                f"今日（{summary['wish_date']}）暂无待发送的符合条件寿星{hint}。"
+            )
+            return
+
+        action_label = "【预览模式·未实际发送】" if dry_run else "【手动触发完成】"
+        lines = [
+            f"{action_label} {summary['wish_date']}：群聊 {summary['sent_groups']} 条、私聊 {summary['sent_privates']} 条（共 {summary['sent_users']} 人次）"
+        ]
+        for item in items[:10]:
+            ch = f"群 {item['target_name']}" if item["channel_type"] == "group" else f"私聊 {item['target_name']}"
+            names = "、".join(item.get("names") or [])
+            preview_txt = str(item.get("message") or "").replace("\n", " ")
+            if len(preview_txt) > 90:
+                preview_txt = preview_txt[:90] + "…"
+            lines.append(f"• [{item['mode']}] {ch}（{names}）：{preview_txt}")
+        if len(items) > 10:
+            lines.append(f"... 其余 {len(items) - 10} 条已省略")
+        if errors:
+            lines.append("异常：" + "；".join(errors[:5]))
+        yield event.plain_result("\n".join(lines))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @birthday_group.command("wish")
+    async def cmd_wish(
+        self,
+        event: AstrMessageEvent,
+        user_id: str = "",
+        arg2: str = "",
+        arg3: str = "",
+    ):
+        """管理员向指定 QQ 号手动发送或预览生日祝福：/birthday wish <QQ号> [group|private|群号] [preview]。"""
+        uid = str(user_id or "").strip()
+        if not uid:
+            yield event.plain_result("用法：/birthday wish <QQ号> [group|private|群号] [preview]")
+            return
+
+        tokens = [str(x or "").strip().lower() for x in (arg2, arg3) if str(x or "").strip()]
+        dry_run = any(t in {"preview", "dry", "test"} for t in tokens)
+        channel = "auto"
+        group_id = ""
+
+        for t in tokens:
+            if t in {"preview", "dry", "test"}:
+                continue
+            if t in {"private", "friend", "pm"}:
+                channel = "private"
+            elif t == "group":
+                channel = "group"
+                group_id = str(event.get_group_id() or "").strip()
+            elif t.isdigit():
+                channel = "group"
+                group_id = t
+
+        if channel == "auto":
+            current_gid = str(event.get_group_id() or "").strip()
+            if current_gid:
+                channel = "group"
+                group_id = current_gid
+
+        res = await self.wisher.send_manual_wish_to_user(
+            uid,
+            channel=channel,
+            group_id=group_id,
+            dry_run=dry_run,
+        )
+        if not res.get("ok"):
+            yield event.plain_result(f"手动祝福失败：{res.get('error', '未知错误')}")
+            return
+
+        ch_desc = f"群 {res['target_name']}({res['target_id']})" if res["channel_type"] == "group" else f"私聊 {res['display_name']}({uid})"
+        prefix = "【祝福预览·未发送】" if dry_run else "【已手动发送祝福】"
+        yield event.plain_result(f"{prefix} 目标：{ch_desc}（{res['mode']}）\n{res['message']}")

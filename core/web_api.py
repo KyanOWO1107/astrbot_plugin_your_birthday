@@ -25,6 +25,7 @@ from .rules import (
     next_birthday_date,
 )
 from .storage import BirthdayStorage
+from .wisher import BirthdayWisher
 
 
 PLUGIN_NAME = "astrbot_plugin_your_birthday"
@@ -321,11 +322,13 @@ class BirthdayWebAPI:
         storage: BirthdayStorage,
         syncer: OneBotBirthdaySyncer,
         logger: Any,
+        wisher: BirthdayWisher | None = None,
     ):
         self.context = context
         self.config = config
         self.storage = storage
         self.syncer = syncer
+        self.wisher = wisher
         self.logger = logger
         self._bg_sync_task: asyncio.Task[Any] | None = None
 
@@ -343,6 +346,8 @@ class BirthdayWebAPI:
             (f"/{PLUGIN_NAME}/user/birthday", self.route_user_birthday, ["POST"], "Set or clear manual birthday"),
             (f"/{PLUGIN_NAME}/lists/toggle", self.route_lists_toggle, ["POST"], "Toggle whitelist/blacklist membership"),
             (f"/{PLUGIN_NAME}/settings/auto_wish", self.route_auto_wish_toggle, ["POST"], "Toggle auto wish master switch"),
+            (f"/{PLUGIN_NAME}/wish/trigger", self.route_wish_trigger, ["POST"], "Manually trigger or preview today's birthday wishes"),
+            (f"/{PLUGIN_NAME}/wish/user", self.route_wish_user, ["POST"], "Manually send or preview a birthday wish for one user"),
         ]
         for path, handler, methods, desc in routes:
             reg(path, handler, methods, desc)
@@ -367,6 +372,12 @@ class BirthdayWebAPI:
 
     async def route_auto_wish_toggle(self):
         return await self.handle_auto_wish_toggle()
+
+    async def route_wish_trigger(self):
+        return await self.handle_wish_trigger()
+
+    async def route_wish_user(self):
+        return await self.handle_wish_user()
 
     async def _read_json(self) -> dict[str, Any]:
         if web_request is None:
@@ -456,3 +467,36 @@ class BirthdayWebAPI:
         enabled = bool(body.get("enabled", False))
         self.config.set_enable_auto_wish(enabled)
         return _ok_response({"enable_auto_wish": self.config.enable_auto_wish})
+
+    async def handle_wish_trigger(self, payload: dict[str, Any] | None = None):
+        if self.wisher is None:
+            return _err_response("祝福服务未初始化", status_code=500)
+        body = payload if payload is not None else await self._read_json()
+        dry_run = bool(body.get("dry_run", False))
+        force = bool(body.get("force", False))
+        try:
+            summary = await self.wisher.run_daily_wishes(dry_run=dry_run, force=force)
+        except Exception as exc:
+            return _err_response(f"触发今日祝福失败: {exc}", status_code=500)
+        return _ok_response(summary)
+
+    async def handle_wish_user(self, payload: dict[str, Any] | None = None):
+        if self.wisher is None:
+            return _err_response("祝福服务未初始化", status_code=500)
+        body = payload if payload is not None else await self._read_json()
+        uid = str(body.get("user_id", "") or "").strip()
+        channel = str(body.get("channel", "auto") or "auto").strip().lower()
+        group_id = str(body.get("group_id", "") or "").strip()
+        dry_run = bool(body.get("dry_run", False))
+        try:
+            res = await self.wisher.send_manual_wish_to_user(
+                uid,
+                channel=channel,
+                group_id=group_id,
+                dry_run=dry_run,
+            )
+        except Exception as exc:
+            return _err_response(f"发送定向祝福失败: {exc}", status_code=500)
+        if not res.get("ok"):
+            return _err_response(str(res.get("error") or "发送定向祝福失败"), status_code=400)
+        return _ok_response(res)

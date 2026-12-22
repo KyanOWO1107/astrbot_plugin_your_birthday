@@ -592,6 +592,25 @@
     document.getElementById("inputNote").value = mb.note || "";
     document.getElementById("btnClearManual").disabled = !(mb.month && mb.day);
 
+    // Populate manual wish target dropdown
+    const targetSelect = document.getElementById("drawerWishTarget");
+    const targetOpts = [];
+    if (user.is_friend) {
+      targetOpts.push({ value: "private:", label: `私聊好友 · ${user.display_name}` });
+    }
+    for (const g of (user.groups || [])) {
+      targetOpts.push({ value: `group:${g.group_id}`, label: `群聊 · ${g.group_name} (${g.group_id})` });
+    }
+    if (targetOpts.length === 0) {
+      targetOpts.push({ value: "private:", label: `私聊 · QQ ${user.user_id}` });
+    }
+    targetSelect.innerHTML = targetOpts
+      .map((o) => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`)
+      .join("");
+    const previewBox = document.getElementById("drawerWishPreviewBox");
+    previewBox.classList.add("hidden");
+    previewBox.textContent = "";
+
     // List toggle buttons
     const listButtons = [
       {
@@ -721,6 +740,123 @@
     }
   }
 
+  function openTriggerModal() {
+    document.getElementById("chkTriggerForce").checked = false;
+    const area = document.getElementById("triggerResultArea");
+    area.classList.add("hidden");
+    area.innerHTML = "";
+    document.getElementById("triggerModalBackdrop").classList.remove("hidden");
+  }
+
+  function closeTriggerModal() {
+    document.getElementById("triggerModalBackdrop").classList.add("hidden");
+  }
+
+  function renderTriggerResult(summary) {
+    const area = document.getElementById("triggerResultArea");
+    area.classList.remove("hidden");
+    const items = summary.items || [];
+    const errors = summary.errors || [];
+    const title = summary.dry_run
+      ? `预览结果（${summary.wish_date}，未实际发送）：群聊 ${summary.sent_groups} 条、私聊 ${summary.sent_privates} 条（共 ${summary.sent_users} 人次）`
+      : `触发完成（${summary.wish_date}）：已发送群聊 ${summary.sent_groups} 条、私聊 ${summary.sent_privates} 条（共 ${summary.sent_users} 人次）`;
+
+    let html = `<div class="trigger-summary">${escapeHtml(title)}</div>`;
+    if (items.length === 0 && errors.length === 0) {
+      html += `<p class="muted small" style="margin:0">当前没有符合名单、活跃度与防重条件的今日待发寿星。</p>`;
+    } else {
+      html += items.map((item) => {
+        const ch = item.channel_type === "group"
+          ? `群聊 · ${item.target_name} (${item.target_id})`
+          : `私聊 · ${item.target_name} (${item.target_id})`;
+        const names = (item.names || []).join("、");
+        return `
+          <div class="trigger-item">
+            <div class="trigger-item-head">
+              <strong>${escapeHtml(ch)}</strong>
+              <span class="source-tag ${item.mode === "llm" ? "manual" : ""}">${item.mode === "llm" ? "LLM" : "固定模板"}</span>
+            </div>
+            <div class="muted small">寿星：${escapeHtml(names)}</div>
+            <div class="trigger-item-msg">${escapeHtml(item.message)}</div>
+          </div>
+        `;
+      }).join("");
+    }
+    if (errors.length > 0) {
+      html += `<div class="trigger-item"><strong style="color:#d64545">异常信息</strong><div class="small">${errors.map(escapeHtml).join("<br/>")}</div></div>`;
+    }
+    area.innerHTML = html;
+  }
+
+  async function runManualTrigger({ dryRun }) {
+    const force = document.getElementById("chkTriggerForce").checked;
+    if (!dryRun) {
+      const ok = await askConfirm(
+        "确认立即手动触发今日祝福？",
+        force
+          ? "已勾选「强制重发」，将忽略今日防重记录并立即向符合条件的群/好友发送祝福消息。"
+          : "将立即向今日尚未发送且符合黑白名单与活跃条件的群/好友发送祝福消息。"
+      );
+      if (!ok) return;
+    }
+
+    const btnPrev = document.getElementById("btnTriggerPreview");
+    const btnSend = document.getElementById("btnTriggerSend");
+    btnPrev.disabled = true;
+    btnSend.disabled = true;
+    try {
+      const summary = await apiPost("wish/trigger", { dry_run: dryRun, force });
+      renderTriggerResult(summary);
+      showToast(dryRun ? "已生成今日待发预览" : `手动触发完成（共 ${summary.sent_users || 0} 人次）`);
+      if (!dryRun) {
+        await loadOverview();
+      }
+    } catch (err) {
+      showToast(`手动触发失败：${err.message || err}`, true);
+    } finally {
+      btnPrev.disabled = false;
+      btnSend.disabled = false;
+    }
+  }
+
+  async function runDrawerManualWish({ dryRun }) {
+    if (!state.drawerUserId) return;
+    const rawTarget = document.getElementById("drawerWishTarget").value || "private:";
+    const [channel, groupId = ""] = rawTarget.split(":");
+    if (!dryRun) {
+      const label = document.getElementById("drawerWishTarget").selectedOptions[0]?.textContent || rawTarget;
+      const ok = await askConfirm(
+        "确认手动发送生日祝福？",
+        `将立即向「${label}」发送一条生日祝福消息。`
+      );
+      if (!ok) return;
+    }
+
+    const btnPrev = document.getElementById("btnDrawerWishPreview");
+    const btnSend = document.getElementById("btnDrawerWishSend");
+    const box = document.getElementById("drawerWishPreviewBox");
+    btnPrev.disabled = true;
+    btnSend.disabled = true;
+    try {
+      const res = await apiPost("wish/user", {
+        user_id: state.drawerUserId,
+        channel,
+        group_id: groupId,
+        dry_run: dryRun,
+      });
+      box.classList.remove("hidden");
+      const modeTag = res.mode === "llm" ? "LLM" : "固定模板";
+      const header = dryRun ? `【预览 · ${modeTag}】` : `【已发送 · ${modeTag}】`;
+      box.textContent = `${header}\n${res.message || ""}`;
+      showToast(dryRun ? "祝福文案预览已生成" : "已手动发送生日祝福");
+    } catch (err) {
+      showToast(`操作失败：${err.message || err}`, true);
+    } finally {
+      btnPrev.disabled = false;
+      btnSend.disabled = false;
+    }
+  }
+
   // ---- Event Bindings ----
   function bindEvents() {
     document.getElementById("btnTheme").addEventListener("click", () => {
@@ -728,6 +864,16 @@
       const curr = document.documentElement.getAttribute("data-theme") || "light";
       applyTheme(curr === "dark" ? "light" : "dark", true);
     });
+
+    document.getElementById("btnOpenTriggerModal").addEventListener("click", openTriggerModal);
+    document.getElementById("btnCloseTriggerModal").addEventListener("click", closeTriggerModal);
+    document.getElementById("triggerModalBackdrop").addEventListener("click", (e) => {
+      if (e.target === e.currentTarget) closeTriggerModal();
+    });
+    document.getElementById("btnTriggerPreview").addEventListener("click", () => runManualTrigger({ dryRun: true }));
+    document.getElementById("btnTriggerSend").addEventListener("click", () => runManualTrigger({ dryRun: false }));
+    document.getElementById("btnDrawerWishPreview").addEventListener("click", () => runDrawerManualWish({ dryRun: true }));
+    document.getElementById("btnDrawerWishSend").addEventListener("click", () => runDrawerManualWish({ dryRun: false }));
 
     document.getElementById("btnSyncIncremental").addEventListener("click", () => triggerSync({ force: false }));
     document.getElementById("btnSyncForce").addEventListener("click", async () => {
@@ -839,7 +985,13 @@
     document.getElementById("btnCloseDrawer").addEventListener("click", closeDrawer);
     document.getElementById("drawerBackdrop").addEventListener("click", closeDrawer);
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && state.drawerUserId) closeDrawer();
+      if (e.key === "Escape") {
+        if (!document.getElementById("triggerModalBackdrop").classList.contains("hidden")) {
+          closeTriggerModal();
+        } else if (state.drawerUserId) {
+          closeDrawer();
+        }
+      }
     });
 
     document.getElementById("btnRefreshSingle").addEventListener("click", async () => {

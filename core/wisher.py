@@ -197,6 +197,7 @@ class BirthdayWisher:
         today: date,
         now_ts: int,
         active_platform_ids: set[str] | None = None,
+        force: bool = False,
     ) -> tuple[dict[tuple[str, str], list[BirthdayTarget]], list[BirthdayTarget]]:
         """Collect eligible (group_batches, private_targets) for `today`."""
         wish_date = today.isoformat()
@@ -232,7 +233,7 @@ class BirthdayWisher:
                 ok, reason = check_activity_pass(uid, last_active, now_ts, self.config)
                 if not ok:
                     continue
-                if self.storage.has_wished(
+                if not force and self.storage.has_wished(
                     platform_id=pid,
                     wish_date=wish_date,
                     channel_type="group",
@@ -283,7 +284,7 @@ class BirthdayWisher:
                 ok, reason = check_activity_pass(uid, last_active, now_ts, self.config)
                 if not ok:
                     continue
-                if self.storage.has_wished(
+                if not force and self.storage.has_wished(
                     platform_id=pid,
                     wish_date=wish_date,
                     channel_type="private",
@@ -316,8 +317,14 @@ class BirthdayWisher:
 
         return group_batches, private_targets
 
-    async def run_daily_wishes(self, *, now_dt: datetime | None = None, dry_run: bool = False) -> dict[str, Any]:
-        """Find and deliver all eligible birthday wishes for today."""
+    async def run_daily_wishes(
+        self,
+        *,
+        now_dt: datetime | None = None,
+        dry_run: bool = False,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Find and deliver (or preview when dry_run=True) all eligible birthday wishes for today."""
         dt = now_dt or datetime.now(self.config.tzinfo)
         today = dt.date()
         now_ts = int(dt.timestamp())
@@ -326,18 +333,29 @@ class BirthdayWisher:
         platforms = discover_onebot_platforms(self.context, self.config.platform_id)
         platform_map = {pid: client for pid, client in platforms}
         if not platform_map and not dry_run:
-            return {"sent_groups": 0, "sent_privates": 0, "sent_users": 0, "errors": ["无在线 OneBot 平台实例"]}
+            return {
+                "wish_date": wish_date,
+                "dry_run": dry_run,
+                "force": force,
+                "sent_groups": 0,
+                "sent_privates": 0,
+                "sent_users": 0,
+                "items": [],
+                "errors": ["无在线 OneBot 平台实例"],
+            }
 
         active_ids = set(platform_map.keys()) if platform_map else None
         group_batches, private_targets = self.collect_today_targets(
             today=today,
             now_ts=now_ts,
             active_platform_ids=active_ids,
+            force=force,
         )
 
         sent_groups = 0
         sent_privates = 0
         sent_users = 0
+        items: list[dict[str, Any]] = []
         errors: list[str] = []
         interval = self.config.send_interval_seconds
         sent_any = False
@@ -385,6 +403,17 @@ class BirthdayWisher:
                 sent_any = True
                 sent_groups += 1
                 sent_users += len(targets)
+                items.append(
+                    {
+                        "channel_type": "group",
+                        "target_id": gid,
+                        "target_name": targets[0].group_name or gid,
+                        "user_ids": [t.user_id for t in targets],
+                        "names": [t.display_name for t in targets],
+                        "mode": mode,
+                        "message": text,
+                    }
+                )
             except Exception as exc:
                 err = f"发送群 {gid} 生日祝福失败: {exc}"
                 self.logger.error(err)
@@ -418,6 +447,17 @@ class BirthdayWisher:
                 sent_any = True
                 sent_privates += 1
                 sent_users += 1
+                items.append(
+                    {
+                        "channel_type": "private",
+                        "target_id": target.user_id,
+                        "target_name": target.display_name,
+                        "user_ids": [target.user_id],
+                        "names": [target.display_name],
+                        "mode": mode,
+                        "message": text,
+                    }
+                )
             except Exception as exc:
                 err = f"发送私聊好友 {target.user_id} 生日祝福失败: {exc}"
                 self.logger.error(err)
@@ -425,8 +465,167 @@ class BirthdayWisher:
 
         return {
             "wish_date": wish_date,
+            "dry_run": dry_run,
+            "force": force,
             "sent_groups": sent_groups,
             "sent_privates": sent_privates,
             "sent_users": sent_users,
+            "items": items,
             "errors": errors,
+        }
+
+    async def send_manual_wish_to_user(
+        self,
+        user_id: str,
+        *,
+        channel: str = "auto",
+        group_id: str = "",
+        dry_run: bool = False,
+        now_dt: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Manually generate and optionally deliver a birthday wish for a specific user."""
+        uid = str(user_id or "").strip()
+        if not uid:
+            return {"ok": False, "error": "缺少目标 QQ 号 (user_id)"}
+
+        dt = now_dt or datetime.now(self.config.tzinfo)
+        today = dt.date()
+        now_ts = int(dt.timestamp())
+        wish_date = today.isoformat()
+
+        platforms = discover_onebot_platforms(self.context, self.config.platform_id)
+        platform_map = {pid: client for pid, client in platforms}
+        if not platform_map and not dry_run:
+            return {"ok": False, "error": "无在线 OneBot 平台实例"}
+
+        user_row = self.storage.get_user(uid) or {"user_id": uid}
+        friends_for_user = [f for f in self.storage.list_friends() if str(f["user_id"]) == uid]
+        members_for_user = [m for m in self.storage.list_group_members() if str(m["user_id"]) == uid]
+
+        req_channel = str(channel or "auto").strip().lower()
+        req_gid = str(group_id or "").strip()
+
+        if req_channel == "auto":
+            if req_gid:
+                req_channel = "group"
+            elif friends_for_user:
+                req_channel = "private"
+            elif members_for_user:
+                req_channel = "group"
+                req_gid = str(members_for_user[0]["group_id"])
+            else:
+                req_channel = "private"
+
+        if req_channel not in {"group", "private"}:
+            return {"ok": False, "error": f"不支持的发送渠道: {req_channel}"}
+
+        is_group = req_channel == "group"
+        chosen_member = None
+        chosen_friend = friends_for_user[0] if friends_for_user else None
+
+        if is_group:
+            if not req_gid:
+                if members_for_user:
+                    req_gid = str(members_for_user[0]["group_id"])
+                else:
+                    return {"ok": False, "error": "群聊手动祝福需要指定群号 (group_id)"}
+            chosen_member = next((m for m in members_for_user if str(m["group_id"]) == req_gid), None)
+
+        # Pick platform_id matching the relation or first online platform
+        candidate_pid = ""
+        if is_group and chosen_member:
+            candidate_pid = str(chosen_member["platform_id"])
+        elif not is_group and chosen_friend:
+            candidate_pid = str(chosen_friend["platform_id"])
+
+        if candidate_pid and (dry_run or candidate_pid in platform_map):
+            pid = candidate_pid
+        elif platform_map:
+            pid = next(iter(platform_map.keys()))
+        else:
+            pid = candidate_pid or "aiocqhttp"
+
+        bday = extract_effective_birthday(user_row)
+        b_year = bday.year if bday else 0
+        b_month = bday.month if bday else today.month
+        b_day = bday.day if bday else today.day
+
+        card = str((chosen_member or {}).get("card") or "").strip()
+        remark = str((chosen_friend or {}).get("remark") or "").strip()
+        nickname = str(
+            (chosen_member or {}).get("nickname")
+            or (chosen_friend or {}).get("nickname")
+            or user_row.get("nickname")
+            or ""
+        ).strip()
+        display_name = (card or nickname or uid) if is_group else (remark or nickname or uid)
+        group_name = str((chosen_member or {}).get("group_name") or req_gid) if is_group else ""
+
+        target = BirthdayTarget(
+            platform_id=pid,
+            user_id=uid,
+            display_name=display_name,
+            nickname=nickname or display_name,
+            card=card,
+            group_id=req_gid if is_group else "",
+            group_name=group_name,
+            birth_year=b_year,
+            birth_month=b_month,
+            birth_day=b_day,
+            turning_age=compute_turning_age(b_year, today),
+            zodiac=get_zodiac_sign(b_month, b_day) if bday else "",
+            last_active_ts=0,
+            activity_reason="manual",
+        )
+
+        text, mode = await self.generate_single_message(target, is_group=is_group)
+
+        if not dry_run:
+            client = platform_map.get(pid)
+            if client is None:
+                return {"ok": False, "error": f"平台实例 {pid} 未在线"}
+            if is_group:
+                if self.config.group_at_single_user:
+                    payload_msg: Any = [
+                        {"type": "at", "data": {"qq": uid}},
+                        {"type": "text", "data": {"text": " " + text}},
+                    ]
+                else:
+                    payload_msg = text
+                await call_onebot_action(
+                    client,
+                    "send_group_msg",
+                    group_id=int(req_gid) if req_gid.isdigit() else req_gid,
+                    message=payload_msg,
+                )
+            else:
+                await call_onebot_action(
+                    client,
+                    "send_private_msg",
+                    user_id=int(uid) if uid.isdigit() else uid,
+                    message=text,
+                )
+            self.storage.record_wish(
+                platform_id=pid,
+                wish_date=wish_date,
+                channel_type="group" if is_group else "private",
+                target_id=req_gid if is_group else uid,
+                user_id=uid,
+                mode=mode,
+                message_preview=text,
+                status="manual",
+                now_ts=now_ts,
+            )
+
+        return {
+            "ok": True,
+            "dry_run": dry_run,
+            "sent": not dry_run,
+            "channel_type": "group" if is_group else "private",
+            "target_id": req_gid if is_group else uid,
+            "target_name": group_name if is_group else display_name,
+            "user_id": uid,
+            "display_name": display_name,
+            "mode": mode,
+            "message": text,
         }
