@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import tempfile
 import unittest
 from datetime import date, datetime
@@ -94,6 +93,25 @@ class FakeContext:
         self.registered_routes.append((route, methods))
 
 
+class StubLogger:
+    """Lightweight logger test double."""
+
+    def __init__(self) -> None:
+        self.records: list[tuple[str, str]] = []
+
+    def debug(self, msg: object, *args, **kwargs) -> None:
+        self.records.append(("debug", str(msg)))
+
+    def info(self, msg: object, *args, **kwargs) -> None:
+        self.records.append(("info", str(msg)))
+
+    def warning(self, msg: object, *args, **kwargs) -> None:
+        self.records.append(("warning", str(msg)))
+
+    def error(self, msg: object, *args, **kwargs) -> None:
+        self.records.append(("error", str(msg)))
+
+
 async def _no_sleep(_seconds: float) -> None:
     return None
 
@@ -103,7 +121,7 @@ class TestBirthdayPlugin(unittest.IsolatedAsyncioTestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self._tmp.name) / "birthday.db"
         self.storage = BirthdayStorage(self.db_path)
-        self.logger = logging.getLogger("test_your_birthday")
+        self.logger = StubLogger()
 
     def tearDown(self) -> None:
         self.storage.close()
