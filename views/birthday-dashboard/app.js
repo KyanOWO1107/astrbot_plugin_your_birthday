@@ -70,39 +70,45 @@
     return window.AstrBotPluginView || window.AstrBotPluginPage || null;
   }
 
-  async function unwrapResponse(res) {
-    if (res && typeof res === "object") {
-      if ("ok" in res) return res;
-      if (res.data && typeof res.data === "object") {
-        if ("ok" in res.data) return res.data;
-        if ("contacts" in res.data && "stats" in res.data) return { ok: true, data: res.data };
+  function unwrapEnvelope(raw) {
+    if (raw && typeof raw === "object") {
+      if (raw.status === "error") {
+        throw new Error(raw.message || raw.error || "请求失败");
       }
-      if ("contacts" in res && "stats" in res) return { ok: true, data: res };
+      if (raw.status === "ok" && "data" in raw) {
+        return raw.data;
+      }
     }
-    return res;
+    return raw;
   }
 
   async function apiGet(endpoint) {
     const bridge = getBridge();
     if (bridge && typeof bridge.apiGet === "function") {
-      return unwrapResponse(await bridge.apiGet(endpoint));
+      return unwrapEnvelope(await bridge.apiGet(endpoint));
     }
-    const resp = await fetch(`/api/plug/${PLUGIN_NAME}/${endpoint}`, { credentials: "same-origin" });
-    return unwrapResponse(await resp.json());
+    const resp = await fetch(`/api/v1/plugins/extensions/${PLUGIN_NAME}/${endpoint}`, { credentials: "same-origin" });
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    return unwrapEnvelope(await resp.json());
   }
 
   async function apiPost(endpoint, body = {}) {
     const bridge = getBridge();
     if (bridge && typeof bridge.apiPost === "function") {
-      return unwrapResponse(await bridge.apiPost(endpoint, body));
+      return unwrapEnvelope(await bridge.apiPost(endpoint, body));
     }
-    const resp = await fetch(`/api/plug/${PLUGIN_NAME}/${endpoint}`, {
+    const resp = await fetch(`/api/v1/plugins/extensions/${PLUGIN_NAME}/${endpoint}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "same-origin",
       body: JSON.stringify(body),
     });
-    return unwrapResponse(await resp.json());
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    return unwrapEnvelope(await resp.json());
   }
 
   // ---- Helpers ----
@@ -658,11 +664,11 @@
   // ---- Data Loading & Polling ----
   async function loadOverview() {
     try {
-      const res = await apiGet("overview");
-      if (!res || !res.ok) {
-        throw new Error((res && res.error) || "加载数据失败");
+      const data = await apiGet("overview");
+      if (!data || typeof data !== "object" || !data.stats) {
+        throw new Error("后端返回的概览数据格式异常");
       }
-      state.overview = res.data;
+      state.overview = data;
       renderHeader();
       renderSyncBanner(state.overview.sync);
       renderHeroAndKPIs();
@@ -686,13 +692,13 @@
     if (state.syncPollTimer) return;
     state.syncPollTimer = setInterval(async () => {
       try {
-        const res = await apiGet("sync/status");
-        if (res && res.ok && res.data) {
-          renderSyncBanner(res.data);
-          if (!res.data.running) {
+        const sync = await apiGet("sync/status");
+        if (sync && typeof sync === "object") {
+          renderSyncBanner(sync);
+          if (!sync.running) {
             clearInterval(state.syncPollTimer);
             state.syncPollTimer = null;
-            showToast(res.data.phase === "error" ? res.data.message : "生日资料同步完成", res.data.phase === "error");
+            showToast(sync.phase === "error" ? sync.message : "生日资料同步完成", sync.phase === "error");
             await loadOverview();
           }
         }
@@ -705,9 +711,9 @@
 
   async function triggerSync({ force = false, groupId = "" } = {}) {
     try {
-      const res = await apiPost("sync/start", { force, group_id: groupId });
-      if (!res || !res.ok) throw new Error((res && res.error) || "启动同步失败");
-      renderSyncBanner(res.data);
+      const data = await apiPost("sync/start", { force, group_id: groupId });
+      const sync = (data && data.sync) ? data.sync : data;
+      renderSyncBanner(sync);
       startSyncPolling();
       showToast(groupId ? `开始同步群 ${groupId}...` : (force ? "已开始强制刷新同步..." : "已开始增量同步..."));
     } catch (err) {
@@ -745,8 +751,7 @@
         if (!ok) return;
       }
       try {
-        const res = await apiPost("settings/auto_wish", { enabled: nextState });
-        if (!res || !res.ok) throw new Error("更新失败");
+        await apiPost("settings/auto_wish", { enabled: nextState });
         showToast(nextState ? "已开启自动生日祝福" : "已关闭自动生日祝福");
         await loadOverview();
       } catch (err) {
@@ -815,8 +820,7 @@
         const targetId = toggleBtn.dataset.target;
         const present = toggleBtn.dataset.present === "true";
         try {
-          const res = await apiPost("lists/toggle", { list_key: listKey, target_id: targetId, present });
-          if (!res || !res.ok) throw new Error((res && res.error) || "更新失败");
+          await apiPost("lists/toggle", { list_key: listKey, target_id: targetId, present });
           showToast("名单已更新并保存");
           await loadOverview();
         } catch (err) {
@@ -842,8 +846,7 @@
       if (!state.drawerUserId) return;
       try {
         showToast("正在从 OneBot 拉取最新资料...");
-        const res = await apiPost("user/refresh", { user_id: state.drawerUserId });
-        if (!res || !res.ok) throw new Error((res && res.error) || "拉取失败");
+        await apiPost("user/refresh", { user_id: state.drawerUserId });
         showToast("资料已刷新");
         await loadOverview();
       } catch (err) {
@@ -859,14 +862,13 @@
       const day = Number(document.getElementById("inputDay").value);
       const note = document.getElementById("inputNote").value.trim();
       try {
-        const res = await apiPost("user/birthday", {
+        await apiPost("user/birthday", {
           user_id: state.drawerUserId,
           year: yearRaw ? Number(yearRaw) : 0,
           month,
           day,
           note,
         });
-        if (!res || !res.ok) throw new Error((res && res.error) || "保存失败");
         showToast("手动生日已保存");
         await loadOverview();
       } catch (err) {
@@ -877,8 +879,7 @@
     document.getElementById("btnClearManual").addEventListener("click", async () => {
       if (!state.drawerUserId) return;
       try {
-        const res = await apiPost("user/birthday", { user_id: state.drawerUserId, clear: true });
-        if (!res || !res.ok) throw new Error((res && res.error) || "清除失败");
+        await apiPost("user/birthday", { user_id: state.drawerUserId, clear: true });
         showToast("已清除手动覆写，恢复 QQ 原始资料");
         await loadOverview();
       } catch (err) {
@@ -900,11 +901,23 @@
   window.addEventListener("error", (ev) => reportFatal(ev.error || ev.message));
   window.addEventListener("unhandledrejection", (ev) => reportFatal(ev.reason));
 
+  async function waitForBridge(timeoutMs = 3000) {
+    const existing = getBridge();
+    if (existing) return existing;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+      const found = getBridge();
+      if (found) return found;
+    }
+    return null;
+  }
+
   async function boot() {
     try {
       initTheme();
       bindEvents();
-      const bridge = getBridge();
+      const bridge = await waitForBridge(2000);
       if (bridge && typeof bridge.ready === "function") {
         try {
           const ctx = await Promise.race([
@@ -918,6 +931,8 @@
         } catch (err) {
           console.warn("Bridge ready warning:", err);
         }
+      } else if (window.location.origin === "null") {
+        throw new Error("未检测到 AstrBot PluginView Bridge SDK，请重载插件并强制刷新页面");
       }
       await loadOverview();
     } catch (err) {
@@ -925,5 +940,9 @@
     }
   }
 
-  boot();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => { void boot(); }, { once: true });
+  } else {
+    void boot();
+  }
 })();

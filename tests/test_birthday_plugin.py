@@ -381,22 +381,32 @@ class TestBirthdayPlugin(unittest.IsolatedAsyncioTestCase):
         api.register_routes()
         self.assertGreaterEqual(len(ctx.registered_routes), 7)
 
-        # Invalid date rejected
+        # Invalid date rejected with AstrBot standard error envelope
         bad = await api.handle_user_birthday({"user_id": "1001", "month": 2, "day": 30})
-        self.assertEqual(bad["status"], 400)
+        self.assertEqual(bad["status_code"], 400)
+        self.assertEqual(bad["body"]["status"], "error")
 
         # Valid manual birthday saved
         ok = await api.handle_user_birthday({"user_id": "1001", "year": 2001, "month": 12, "day": 21, "note": "朋友告知"})
-        self.assertTrue(ok["data"]["ok"])
+        self.assertEqual(ok["body"]["status"], "ok")
+        self.assertTrue(ok["body"]["data"]["saved"])
         self.storage.replace_friends("qq_main", [{"user_id": "1001", "nickname": "Alice", "remark": "小A"}])
 
         # List toggle persists and enforces whitelist/blacklist mutual exclusion
         t1 = await api.handle_lists_toggle({"list_key": "group_whitelist", "target_id": "2001", "present": True})
-        self.assertEqual(t1["data"]["items"], ["2001"])
+        self.assertEqual(t1["body"]["data"]["items"], ["2001"])
         t2 = await api.handle_lists_toggle({"list_key": "group_blacklist", "target_id": "2001", "present": True})
-        self.assertEqual(t2["data"]["items"], ["2001"])
+        self.assertEqual(t2["body"]["data"]["items"], ["2001"])
         self.assertEqual(cfg.group_whitelist, [])
         self.assertGreaterEqual(raw_cfg.save_count, 2)
+
+        # Bridge SDK script MUST precede app.js in index.html so AstrBot rewrites it in place
+        html_path = Path(__file__).resolve().parent.parent / "views" / "birthday-dashboard" / "index.html"
+        html_text = html_path.read_text(encoding="utf-8")
+        bridge_pos = html_text.find('/api/plugin/page/bridge-sdk.js')
+        app_pos = html_text.find('./app.js')
+        self.assertGreater(bridge_pos, 0)
+        self.assertLess(bridge_pos, app_pos)
 
         # Overview reflects today birthday and month counts
         ov = build_dashboard_overview(

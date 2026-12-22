@@ -30,25 +30,40 @@ from .storage import BirthdayStorage
 PLUGIN_NAME = "astrbot_plugin_your_birthday"
 
 try:
-    from astrbot.api.web import json_response, request as web_request
+    from astrbot.api.web import error_response, json_response, request as web_request
 except Exception:  # pragma: no cover - local unit-test fallback without astrbot installed
-    def json_response(data: Any, status: int = 200) -> dict[str, Any]:
-        return {"status": status, "data": data}
+    def json_response(
+        data: Any = None,
+        *,
+        status_code: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        return {"status_code": status_code, "body": {} if data is None else data}
+
+    def error_response(
+        message: str,
+        *,
+        status_code: int = 400,
+        data: Any = None,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        return json_response(
+            {"status": "error", "message": message, "data": data},
+            status_code=status_code,
+            headers=headers,
+        )
 
     web_request = None
 
 
-def _make_json_response(payload: Any, status: int = 200):
-    """Call AstrBot's json_response safely across signature variations."""
-    if status == 200:
-        return json_response(payload)
-    try:
-        return json_response(payload, status=status)
-    except TypeError:
-        try:
-            return json_response(payload, status_code=status)
-        except TypeError:
-            return json_response(payload)
+def _ok_response(data: Any = None):
+    """Return AstrBot's standard plugin Web API success envelope."""
+    return json_response({"status": "ok", "data": data})
+
+
+def _err_response(message: str, status_code: int = 400):
+    """Return AstrBot's standard plugin Web API error envelope."""
+    return error_response(message, status_code=status_code)
 
 
 def build_dashboard_overview(
@@ -368,10 +383,10 @@ class BirthdayWebAPI:
             storage=self.storage,
             sync_status=self.syncer.get_status(),
         )
-        return _make_json_response({"ok": True, "data": payload})
+        return _ok_response(payload)
 
     async def handle_sync_status(self):
-        return _make_json_response({"ok": True, "data": self.syncer.get_status()})
+        return _ok_response(self.syncer.get_status())
 
     async def handle_sync_start(self, payload: dict[str, Any] | None = None):
         body = payload if payload is not None else await self._read_json()
@@ -379,7 +394,7 @@ class BirthdayWebAPI:
         group_id = str(body.get("group_id", "") or "").strip()
 
         if self.syncer.state.running:
-            return _make_json_response({"ok": True, "started": False, "data": self.syncer.get_status()})
+            return _ok_response({"started": False, "sync": self.syncer.get_status()})
 
         self._bg_sync_task = asyncio.create_task(
             self.syncer.sync_all(force=force, scope_group_id=group_id),
@@ -387,41 +402,43 @@ class BirthdayWebAPI:
         )
         # Let sync_all acquire lock and initialize state immediately
         await asyncio.sleep(0)
-        return _make_json_response({"ok": True, "started": True, "data": self.syncer.get_status()})
+        return _ok_response({"started": True, "sync": self.syncer.get_status()})
 
     async def handle_user_refresh(self, payload: dict[str, Any] | None = None):
         body = payload if payload is not None else await self._read_json()
         uid = str(body.get("user_id", "") or "").strip()
         if not uid:
-            return _make_json_response({"ok": False, "error": "缺少 user_id"}, status=400)
+            return _err_response("缺少 user_id", status_code=400)
         res = await self.syncer.refresh_single_user(uid)
-        return _make_json_response(res, status=200 if res.get("ok") else 400)
+        if not res.get("ok"):
+            return _err_response(str(res.get("error") or "刷新用户资料失败"), status_code=400)
+        return _ok_response({"user": res.get("user")})
 
     async def handle_user_birthday(self, payload: dict[str, Any] | None = None):
         body = payload if payload is not None else await self._read_json()
         uid = str(body.get("user_id", "") or "").strip()
         if not uid:
-            return _make_json_response({"ok": False, "error": "缺少 user_id"}, status=400)
+            return _err_response("缺少 user_id", status_code=400)
 
         if bool(body.get("clear", False)):
             self.storage.clear_manual_birthday(uid)
-            return _make_json_response({"ok": True, "cleared": True})
+            return _ok_response({"cleared": True})
 
         try:
             month = int(body.get("month", 0))
             day = int(body.get("day", 0))
             year = int(body.get("year", 0) or 0)
         except (TypeError, ValueError):
-            return _make_json_response({"ok": False, "error": "生日日期格式不正确"}, status=400)
+            return _err_response("生日日期格式不正确", status_code=400)
 
         if not is_valid_month_day(month, day):
-            return _make_json_response({"ok": False, "error": "无效的月份或日期"}, status=400)
+            return _err_response("无效的月份或日期", status_code=400)
         if year != 0 and not (1900 <= year <= 2100):
-            return _make_json_response({"ok": False, "error": "年份需留空(0)或位于 1900~2100 之间"}, status=400)
+            return _err_response("年份需留空(0)或位于 1900~2100 之间", status_code=400)
 
         note = str(body.get("note", "") or "").strip()[:120]
         self.storage.set_manual_birthday(uid, year=year, month=month, day=day, note=note)
-        return _make_json_response({"ok": True})
+        return _ok_response({"saved": True})
 
     async def handle_lists_toggle(self, payload: dict[str, Any] | None = None):
         body = payload if payload is not None else await self._read_json()
@@ -431,11 +448,11 @@ class BirthdayWebAPI:
         try:
             updated = self.config.update_list_membership(list_key, target_id, present)
         except ValueError as exc:
-            return _make_json_response({"ok": False, "error": str(exc)}, status=400)
-        return _make_json_response({"ok": True, "list_key": list_key, "items": updated, "config": self.config.summary_dict()})
+            return _err_response(str(exc), status_code=400)
+        return _ok_response({"list_key": list_key, "items": updated, "config": self.config.summary_dict()})
 
     async def handle_auto_wish_toggle(self, payload: dict[str, Any] | None = None):
         body = payload if payload is not None else await self._read_json()
         enabled = bool(body.get("enabled", False))
         self.config.set_enable_auto_wish(enabled)
-        return _make_json_response({"ok": True, "enable_auto_wish": self.config.enable_auto_wish})
+        return _ok_response({"enable_auto_wish": self.config.enable_auto_wish})
