@@ -132,7 +132,12 @@ class YourBirthdayPlugin(Star):
                 continue
             if days_until_next_birthday(bday.month, bday.day, today, leap_policy) == 0:
                 seen.add(uid)
-                name = str(row.get("card") or row.get("remark") or row.get("nickname") or row.get("user_nickname") or uid)
+                card = str(row.get("card") or "").strip()
+                nick = str(row.get("remark") or row.get("nickname") or row.get("user_nickname") or "").strip()
+                if gid and card and nick and card != nick:
+                    name = f"{card}（QQ:{nick}）"
+                else:
+                    name = card or nick or uid
                 zodiac = get_zodiac_sign(bday.month, bday.day)
                 hits.append(f"🎂 {name}（{format_birthday_text(bday.month, bday.day, bday.year)} · {zodiac}）")
 
@@ -164,7 +169,12 @@ class YourBirthdayPlugin(Star):
             d = days_until_next_birthday(bday.month, bday.day, today, leap_policy)
             if d is not None and 0 <= d <= days:
                 seen.add(uid)
-                name = str(row.get("card") or row.get("remark") or row.get("nickname") or row.get("user_nickname") or uid)
+                card = str(row.get("card") or "").strip()
+                nick = str(row.get("remark") or row.get("nickname") or row.get("user_nickname") or "").strip()
+                if gid and card and nick and card != nick:
+                    name = f"{card}（QQ:{nick}）"
+                else:
+                    name = card or nick or uid
                 tag = "今天！" if d == 0 else f"{d}天后"
                 items.append((d, f"• {tag}｜{name}（{bday.month}月{bday.day}日）"))
 

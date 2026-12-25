@@ -26,6 +26,62 @@ ZODIAC_RANGES: list[tuple[int, int, str]] = [
     (12, 32, "摩羯座"),
 ]
 
+# NTQQ / OneBot virtual dataline device UINs (0x7E000001..0x7E00000F) and built-in system accounts
+VIRTUAL_DATALINE_UIN_MIN = 0x7E000001  # 2113929217 (我的电脑)
+VIRTUAL_DATALINE_UIN_MAX = 0x7E00000F  # 2113929231
+VIRTUAL_DATALINE_NAMES = frozenset(
+    {
+        "我的电脑",
+        "我的手机",
+        "我的pad",
+        "我的平板",
+        "我的ipad",
+        "我的android",
+        "我的iphone",
+        "我的mac",
+        "文件传输助手",
+        "my computer",
+        "my phone",
+        "my pad",
+        "my ipad",
+    }
+)
+SYSTEM_ACCOUNT_UINS = frozenset(
+    {
+        "10000",       # QQ 系统消息
+        "1000000",     # QQ 系统号
+        "66600000",    # 旧版数据线 / 文件传输助手
+        "2854196310",  # Q 群管家
+    }
+)
+
+
+def is_system_qq_account(user_id: str) -> bool:
+    """Return True for built-in non-human QQ system accounts (e.g. Q群管家)."""
+    uid = str(user_id or "").strip()
+    return not uid or uid in SYSTEM_ACCOUNT_UINS
+
+
+def is_virtual_friend_account(user_id: str, nickname: str = "", remark: str = "") -> bool:
+    """Return True if a friend-list entry is an NTQQ virtual device session or system account.
+
+    Dataline UINs (0x7E000001..0x7E00000F) overlap with real 10-digit QQ numbers, so we require
+    BOTH the virtual UIN range AND a known device-session name to avoid false positives on real users.
+    """
+    uid = str(user_id or "").strip()
+    if is_system_qq_account(uid):
+        return True
+    if uid.isdigit():
+        num = int(uid)
+        if VIRTUAL_DATALINE_UIN_MIN <= num <= VIRTUAL_DATALINE_UIN_MAX:
+            names = {
+                str(nickname or "").strip().lower(),
+                str(remark or "").strip().lower(),
+            }
+            if names & VIRTUAL_DATALINE_NAMES:
+                return True
+    return False
+
 
 @dataclass(frozen=True)
 class EffectiveBirthday:

@@ -23,7 +23,9 @@ from .rules import (
     is_birthday_on_date,
     is_group_allowed,
     is_private_allowed,
+    is_system_qq_account,
     is_user_globally_blocked,
+    is_virtual_friend_account,
 )
 from .storage import BirthdayStorage
 
@@ -235,6 +237,8 @@ class BirthdayWisher:
         group_batches: dict[tuple[str, str], list[BirthdayTarget]] = {}
 
         for row in all_group_members:
+            if is_system_qq_account(str(row.get("user_id", ""))):
+                continue
             bday = extract_effective_birthday(row)
             if bday is None or not is_birthday_on_date(bday.month, bday.day, today, leap_policy):
                 continue
@@ -330,6 +334,12 @@ class BirthdayWisher:
 
         private_targets: list[BirthdayTarget] = []
         for row in self.storage.list_friends():
+            if is_virtual_friend_account(
+                str(row.get("user_id", "")),
+                str(row.get("nickname") or row.get("user_nickname") or ""),
+                str(row.get("remark") or ""),
+            ):
+                continue
             bday = extract_effective_birthday(row)
             if bday is None or not is_birthday_on_date(bday.month, bday.day, today, leap_policy):
                 continue

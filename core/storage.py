@@ -354,7 +354,7 @@ class BirthdayStorage:
                     continue
                 seen_ids.add(uid)
                 nickname = str(item.get("nickname", "") or "").strip()
-                card = str(item.get("card", "") or "").strip()
+                card = str(item.get("card") or item.get("group_card") or "").strip()
                 role = str(item.get("role", "member") or "member").strip()
                 last_sent_time = int(item.get("last_sent_time", 0) or 0)
                 cur.execute(

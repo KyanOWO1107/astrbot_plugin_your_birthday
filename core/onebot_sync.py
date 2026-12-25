@@ -9,7 +9,13 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Awaitable, Callable
 
 from .config import PluginConfig
-from .rules import is_user_globally_blocked, should_sync_friend_profile, should_sync_group_members
+from .rules import (
+    is_system_qq_account,
+    is_user_globally_blocked,
+    is_virtual_friend_account,
+    should_sync_friend_profile,
+    should_sync_group_members,
+)
 from .storage import BirthdayStorage
 
 
@@ -213,7 +219,17 @@ class OneBotBirthdaySyncer:
                     self.state.message = f"[{pid}] 正在获取好友列表..."
                     try:
                         friends_raw = await call_onebot_action(client, "get_friend_list")
-                        friends = friends_raw if isinstance(friends_raw, list) else []
+                        friends_all = friends_raw if isinstance(friends_raw, list) else []
+                        friends = [
+                            item
+                            for item in friends_all
+                            if isinstance(item, dict)
+                            and not is_virtual_friend_account(
+                                str(item.get("user_id", "")),
+                                str(item.get("nickname", "") or ""),
+                                str(item.get("remark", "") or ""),
+                            )
+                        ]
                         self.storage.replace_friends(pid, friends, now_ts=now_ts)
                         self.state.friends_discovered += len(friends)
                         for item in friends:
@@ -255,7 +271,11 @@ class OneBotBirthdaySyncer:
                         members_raw = await call_onebot_action(
                             client, "get_group_member_list", group_id=int(gid) if gid.isdigit() else gid
                         )
-                        members = members_raw if isinstance(members_raw, list) else []
+                        members = [
+                            m
+                            for m in (members_raw if isinstance(members_raw, list) else [])
+                            if isinstance(m, dict) and not is_system_qq_account(str(m.get("user_id", "")))
+                        ]
                         self.storage.replace_group_members(pid, gid, members, now_ts=now_ts)
                         self.state.groups_synced += 1
                         for member in members:

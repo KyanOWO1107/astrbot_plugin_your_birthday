@@ -160,6 +160,28 @@
     return "全部开放";
   }
 
+  function resolveNameDisplay(user, selectedGroupId = "") {
+    let groupCard = "";
+    if (selectedGroupId && Array.isArray(user.groups)) {
+      const matched = user.groups.find((g) => g.group_id === selectedGroupId);
+      if (matched && matched.card) groupCard = matched.card;
+    }
+    if (!groupCard) {
+      groupCard = user.card || (Array.isArray(user.groups) ? (user.groups.find((g) => g.card)?.card || "") : "");
+    }
+    const qqNick = user.nickname || "";
+    const remark = user.remark || "";
+    const primary = qqNick || remark || groupCard || user.display_name || user.user_id;
+    const secondary = [];
+    if (groupCard && groupCard !== primary) {
+      secondary.push({ tag: "群昵称", text: groupCard });
+    }
+    if (remark && remark !== primary && remark !== groupCard) {
+      secondary.push({ tag: "备注", text: remark });
+    }
+    return { primary, groupCard, qqNick, remark, secondary };
+  }
+
   // ---- Theme ----
   function initTheme() {
     const saved = safeStorageGet("your_birthday_theme");
@@ -279,12 +301,17 @@
       badge.textContent = `${today_birthdays.length} 位过生日`;
       body.innerHTML = `<div class="today-list">${today_birthdays.map((u) => {
         const ageText = u.turning_age ? `${u.turning_age} 岁` : "";
+        const nameInfo = resolveNameDisplay(u);
         const sub = [u.birthday_text, ageText, u.zodiac].filter(Boolean).join(" · ");
+        const cardBadge = nameInfo.groupCard && nameInfo.groupCard !== nameInfo.primary
+          ? `<div class="contact-card-line"><span class="name-tag">群昵称</span><span class="card-val">${escapeHtml(nameInfo.groupCard)}</span></div>`
+          : "";
         return `
           <div class="today-chip" data-open-user="${escapeHtml(u.user_id)}">
             ${avatarMarkup(u, "avatar")}
-            <div>
-              <div class="contact-name">${escapeHtml(u.display_name)}</div>
+            <div style="min-width:0">
+              <div class="contact-name">${escapeHtml(nameInfo.primary)}</div>
+              ${cardBadge}
               <div class="contact-qq">${escapeHtml(sub)}</div>
             </div>
           </div>
@@ -296,15 +323,20 @@
       if (nextPerson) {
         eyebrow.textContent = "下一位寿星预告";
         badge.textContent = nextPerson.next_birthday_date;
+        const nameInfo = resolveNameDisplay(nextPerson);
         const sub = [nextPerson.birthday_text, nextPerson.turning_age ? `将满 ${nextPerson.turning_age} 岁` : "", nextPerson.zodiac]
           .filter(Boolean)
           .join(" · ");
+        const cardBadge = nameInfo.groupCard && nameInfo.groupCard !== nameInfo.primary
+          ? `<div class="contact-card-line"><span class="name-tag">群昵称</span><span class="card-val">${escapeHtml(nameInfo.groupCard)}</span></div>`
+          : "";
         body.innerHTML = `
           <div class="next-preview">
             <div class="next-preview-left" style="cursor:pointer" data-open-user="${escapeHtml(nextPerson.user_id)}">
               ${avatarMarkup(nextPerson, "avatar-lg")}
               <div>
-                <div class="contact-name" style="font-size:17px">${escapeHtml(nextPerson.display_name)}</div>
+                <div class="contact-name" style="font-size:17px">${escapeHtml(nameInfo.primary)}</div>
+                ${cardBadge}
                 <div class="muted small">${escapeHtml(sub)}</div>
               </div>
             </div>
@@ -457,13 +489,22 @@
         chips.push(`<span class="chip">近期沉默</span>`);
       }
 
+      const nameInfo = resolveNameDisplay(c, state.groupId);
+      const secondaryLines = nameInfo.secondary
+        .map(
+          (item) =>
+            `<div class="contact-card-line" title="${escapeHtml(item.tag)}：${escapeHtml(item.text)}"><span class="name-tag">${escapeHtml(item.tag)}</span><span class="card-val">${escapeHtml(item.text)}</span></div>`
+        )
+        .join("");
+
       return `
         <article class="contact-card" data-open-user="${escapeHtml(c.user_id)}">
           <div class="contact-top">
             <div class="contact-id">
               ${avatarMarkup(c, "avatar")}
               <div class="contact-name-wrap">
-                <div class="contact-name" title="${escapeHtml(c.display_name)}">${escapeHtml(c.display_name)}</div>
+                <div class="contact-name" title="${escapeHtml(nameInfo.primary)}">${escapeHtml(nameInfo.primary)}</div>
+                ${secondaryLines}
                 <div class="contact-qq tabular">QQ ${escapeHtml(c.user_id)}</div>
               </div>
             </div>
@@ -558,9 +599,13 @@
     if (!user) return;
     state.drawerUserId = userId;
 
+    const nameInfo = resolveNameDisplay(user, state.groupId);
     document.getElementById("drawerAvatar").outerHTML = avatarMarkup(user, "avatar-lg").replace('<div class="avatar-lg">', '<div id="drawerAvatar" class="avatar-lg">');
-    document.getElementById("drawerName").textContent = user.display_name;
-    document.getElementById("drawerSub").textContent = `QQ ${user.user_id}` + (user.nickname && user.nickname !== user.display_name ? ` · 昵称 ${user.nickname}` : "");
+    document.getElementById("drawerName").textContent = nameInfo.primary;
+    const subParts = [`QQ ${user.user_id}`];
+    if (nameInfo.groupCard && nameInfo.groupCard !== nameInfo.primary) subParts.push(`群昵称 ${nameInfo.groupCard}`);
+    if (nameInfo.remark && nameInfo.remark !== nameInfo.primary) subParts.push(`备注 ${nameInfo.remark}`);
+    document.getElementById("drawerSub").textContent = subParts.join(" · ");
 
     // Status chips
     const chips = [];

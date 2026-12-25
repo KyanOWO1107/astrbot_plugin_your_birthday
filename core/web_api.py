@@ -19,9 +19,11 @@ from .rules import (
     get_zodiac_sign,
     is_group_allowed,
     is_private_allowed,
+    is_system_qq_account,
     is_user_globally_blocked,
     is_user_globally_whitelisted,
     is_valid_month_day,
+    is_virtual_friend_account,
     next_birthday_date,
 )
 from .storage import BirthdayStorage
@@ -82,8 +84,18 @@ def build_dashboard_overview(
     leap_policy = config.leap_day_policy
 
     groups_raw = storage.list_groups()
-    friends_raw = storage.list_friends()
-    members_raw = storage.list_group_members()
+    friends_raw = [
+        f
+        for f in storage.list_friends()
+        if not is_virtual_friend_account(
+            str(f.get("user_id", "")),
+            str(f.get("nickname") or f.get("user_nickname") or ""),
+            str(f.get("remark") or ""),
+        )
+    ]
+    members_raw = [
+        m for m in storage.list_group_members() if not is_system_qq_account(str(m.get("user_id", "")))
+    ]
     users_map = storage.list_all_users_map()
 
     group_whitelist = set(config.group_whitelist)
@@ -177,7 +189,7 @@ def build_dashboard_overview(
         u = entry["user_row"]
         bday = extract_effective_birthday(u)
 
-        # Pick best display name: friend remark > first group card > nickname > user_id
+        # Pick best display name and expose primary group card explicitly for UI
         first_card = next((g["card"] for g in entry["groups"] if g.get("card")), "")
         display_name = entry["remark"] or first_card or entry["nickname"] or uid
 
@@ -233,6 +245,7 @@ def build_dashboard_overview(
             "user_id": uid,
             "display_name": display_name,
             "nickname": entry["nickname"],
+            "card": first_card,
             "remark": entry["remark"],
             "sex": entry["sex"],
             "long_nick": entry["long_nick"],

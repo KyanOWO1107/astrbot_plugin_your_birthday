@@ -18,6 +18,7 @@ from core.rules import (
     extract_effective_birthday,
     get_zodiac_sign,
     is_birthday_on_date,
+    is_virtual_friend_account,
     is_within_trigger_window,
 )
 from core.scheduler import BirthdayScheduler
