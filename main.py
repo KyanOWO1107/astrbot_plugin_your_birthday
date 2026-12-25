@@ -196,7 +196,11 @@ class YourBirthdayPlugin(Star):
         dry_run = flag in {"preview", "dry", "test"}
         force = flag in {"force", "resend"}
 
-        summary = await self.wisher.run_daily_wishes(dry_run=dry_run, force=force)
+        summary = await self.wisher.run_daily_wishes(
+            dry_run=dry_run,
+            force=force,
+            trigger_source="manual",
+        )
         items = summary.get("items") or []
         skipped = summary.get("skipped") or []
         errors = summary.get("errors") or []
@@ -263,6 +267,7 @@ class YourBirthdayPlugin(Star):
             f"【生日插件运行诊断】({dt.strftime('%Y-%m-%d %H:%M:%S')} {self.plugin_config.timezone_name})",
             f"• 调度器：{'运行中' if sched['running'] else '未运行'}｜最近心跳：{_fmt_ts(sched.get('last_tick_at'))}",
             f"• 自动祝福：{'开启' if self.plugin_config.enable_auto_wish else '关闭'}｜时间：{self.plugin_config.wish_time}（窗口 {self.plugin_config.trigger_window_minutes} 分钟，当前{'在窗口内' if in_win else '未到/已过窗口'}）",
+            f"• 失败提醒：{'开启' if self.plugin_config.notify_admin_on_failure else '关闭'}｜通知管理员：{', '.join(self.wisher.resolve_admin_qq_targets()) or '无'}",
             f"• 在线 OneBot 实例：{', '.join(pids) if pids else '无'}",
             f"• 今日实时匹配：群聊待发 {len(group_batches)} 条、私聊待发 {len(private_targets)} 条、跳过 {len(skipped)} 条",
         ]

@@ -307,6 +307,19 @@ class PluginConfig:
         except (TypeError, ValueError):
             return 400
 
+    # ---- Notifications ----
+    @property
+    def notify_admin_on_failure(self) -> bool:
+        return bool(self._section("notifications").get("notify_admin_on_failure", True))
+
+    @property
+    def use_bot_admins(self) -> bool:
+        return bool(self._section("notifications").get("use_bot_admins", True))
+
+    @property
+    def admin_qq_list(self) -> list[str]:
+        return normalize_id_list(self._section("notifications").get("admin_qq_list", []))
+
     # ---- Safe mutations for WebUI ----
     def update_list_membership(self, list_key: str, target_id: str, present: bool) -> list[str]:
         """Add or remove an ID in a channels list and persist immediately."""
@@ -375,4 +388,7 @@ class PluginConfig:
             "enable_auto_sync": self.enable_auto_sync,
             "sync_interval_hours": self.sync_interval_hours,
             "profile_cache_days": self.profile_cache_days,
+            "notify_admin_on_failure": self.notify_admin_on_failure,
+            "use_bot_admins": self.use_bot_admins,
+            "admin_qq_list": self.admin_qq_list,
         }

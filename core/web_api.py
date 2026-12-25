@@ -481,7 +481,11 @@ class BirthdayWebAPI:
         dry_run = bool(body.get("dry_run", False))
         force = bool(body.get("force", False))
         try:
-            summary = await self.wisher.run_daily_wishes(dry_run=dry_run, force=force)
+            summary = await self.wisher.run_daily_wishes(
+                dry_run=dry_run,
+                force=force,
+                trigger_source="manual",
+            )
         except Exception as exc:
             return _err_response(f"触发今日祝福失败: {exc}", status_code=500)
         return _ok_response(summary)

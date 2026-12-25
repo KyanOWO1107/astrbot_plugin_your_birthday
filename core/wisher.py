@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import random
 import time
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Awaitable, Callable
 
-from .config import PluginConfig
+from .config import PluginConfig, normalize_id_list
 from .onebot_sync import call_onebot_action, discover_onebot_platforms
 from .rules import (
     check_activity_pass,
@@ -421,6 +422,86 @@ class BirthdayWisher:
 
         return group_batches, private_targets, skipped
 
+    def resolve_admin_qq_targets(self) -> list[str]:
+        """Resolve deduplicated numeric QQ IDs of admins to receive failure alerts."""
+        candidates: list[str] = []
+        if self.config.use_bot_admins:
+            get_cfg = getattr(self.context, "get_config", None)
+            if callable(get_cfg):
+                try:
+                    bot_cfg = get_cfg()
+                    if hasattr(bot_cfg, "get"):
+                        candidates.extend(normalize_id_list(bot_cfg.get("admins_id", [])))
+                except Exception as exc:
+                    self.logger.debug(f"[your_birthday] 读取 AstrBot 全局 admins_id 失败: {exc}")
+        candidates.extend(self.config.admin_qq_list)
+        seen: set[str] = set()
+        result: list[str] = []
+        for uid in candidates:
+            if uid.isdigit() and uid not in seen:
+                seen.add(uid)
+                result.append(uid)
+        return result
+
+    async def notify_admins_on_failure(
+        self,
+        *,
+        errors: list[str],
+        wish_date: str,
+        platform_map: dict[str, Any],
+        trigger_source: str = "auto",
+        exclude_private_uids: set[str] | None = None,
+    ) -> list[str]:
+        """Send a consolidated private failure alert to configured admins (with auto-dedup)."""
+        if not self.config.notify_admin_on_failure or not errors or not platform_map:
+            return []
+
+        admins = self.resolve_admin_qq_targets()
+        excluded = exclude_private_uids or set()
+        admins = [uid for uid in admins if uid not in excluded]
+        if not admins:
+            return []
+
+        # Deduplicate repeated alerts within the same day for the exact same error set during auto scheduler ticks
+        sig = hashlib.sha1(f"{wish_date}|{'|'.join(sorted(errors))}".encode("utf-8")).hexdigest()[:16]
+        if trigger_source == "auto":
+            last_alert = self.storage.get_meta("last_failure_alert")
+            if isinstance(last_alert, dict) and last_alert.get("wish_date") == wish_date and last_alert.get("sig") == sig:
+                return []
+
+        source_label = "定时自动祝福" if trigger_source == "auto" else "手动触发祝福"
+        lines = [
+            f"⚠️【生日祝福发送失败提醒】({wish_date} · {source_label})",
+            f"本次共有 {len(errors)} 条发送失败：",
+        ]
+        for err in errors[:6]:
+            lines.append(f"• {err}")
+        if len(errors) > 6:
+            lines.append(f"... 其余 {len(errors) - 6} 条失败请查看后台日志")
+        lines.append("可在聊天中发送 /birthday status 查看详细诊断状态。")
+        alert_text = "\n".join(lines)
+
+        client = next(iter(platform_map.values()))
+        notified: list[str] = []
+        for admin_uid in admins:
+            try:
+                await call_onebot_action(
+                    client,
+                    "send_private_msg",
+                    user_id=int(admin_uid),
+                    message=build_onebot_text_message(alert_text),
+                )
+                notified.append(admin_uid)
+            except Exception as exc:
+                self.logger.warning(f"[your_birthday] 发送失败提醒给管理员 {admin_uid} 失败: {exc}")
+
+        if notified and trigger_source == "auto":
+            self.storage.set_meta(
+                "last_failure_alert",
+                {"wish_date": wish_date, "sig": sig, "at": int(time.time()), "admins": notified},
+            )
+        return notified
+
     async def run_daily_wishes(
         self,
         *,
@@ -428,6 +509,8 @@ class BirthdayWisher:
         activity_now_ts: int | None = None,
         dry_run: bool = False,
         force: bool = False,
+        trigger_source: str = "auto",
+        notify_on_failure: bool = True,
     ) -> dict[str, Any]:
         """Find and deliver (or preview when dry_run=True) all eligible birthday wishes for today."""
         dt = now_dt or datetime.now(self.config.tzinfo)
@@ -448,6 +531,7 @@ class BirthdayWisher:
                 "items": [],
                 "skipped": [],
                 "errors": ["无在线 OneBot 平台实例"],
+                "notified_admins": [],
             }
 
         active_ids = set(platform_map.keys()) if platform_map else None
@@ -463,6 +547,7 @@ class BirthdayWisher:
         sent_users = 0
         items: list[dict[str, Any]] = []
         errors: list[str] = []
+        failed_private_uids: set[str] = set()
         interval = self.config.send_interval_seconds
         sent_any = False
 
@@ -565,6 +650,17 @@ class BirthdayWisher:
                 err = f"发送私聊好友 {target.user_id} 生日祝福失败: {exc}"
                 self.logger.error(err)
                 errors.append(err)
+                failed_private_uids.add(str(target.user_id))
+
+        notified_admins: list[str] = []
+        if not dry_run and notify_on_failure and errors:
+            notified_admins = await self.notify_admins_on_failure(
+                errors=errors,
+                wish_date=wish_date,
+                platform_map=platform_map,
+                trigger_source=trigger_source,
+                exclude_private_uids=failed_private_uids,
+            )
 
         return {
             "wish_date": wish_date,
@@ -576,6 +672,7 @@ class BirthdayWisher:
             "items": items,
             "skipped": skipped,
             "errors": errors,
+            "notified_admins": notified_admins,
         }
 
     async def send_manual_wish_to_user(
@@ -586,6 +683,7 @@ class BirthdayWisher:
         group_id: str = "",
         dry_run: bool = False,
         now_dt: datetime | None = None,
+        notify_on_failure: bool = True,
     ) -> dict[str, Any]:
         """Manually generate and optionally deliver a birthday wish for a specific user."""
         uid = str(user_id or "").strip()
@@ -688,24 +786,41 @@ class BirthdayWisher:
             client = platform_map.get(pid)
             if client is None:
                 return {"ok": False, "error": f"平台实例 {pid} 未在线"}
-            if is_group:
-                payload_msg = build_onebot_text_message(
-                    text,
-                    at_user_id=uid if self.config.group_at_single_user else "",
+            try:
+                if is_group:
+                    payload_msg = build_onebot_text_message(
+                        text,
+                        at_user_id=uid if self.config.group_at_single_user else "",
+                    )
+                    await call_onebot_action(
+                        client,
+                        "send_group_msg",
+                        group_id=int(req_gid) if req_gid.isdigit() else req_gid,
+                        message=payload_msg,
+                    )
+                else:
+                    await call_onebot_action(
+                        client,
+                        "send_private_msg",
+                        user_id=int(uid) if uid.isdigit() else uid,
+                        message=build_onebot_text_message(text),
+                    )
+            except Exception as exc:
+                err = (
+                    f"定向发送群 {req_gid} 祝福给 {display_name}({uid}) 失败: {exc}"
+                    if is_group
+                    else f"定向发送私聊祝福给 {display_name}({uid}) 失败: {exc}"
                 )
-                await call_onebot_action(
-                    client,
-                    "send_group_msg",
-                    group_id=int(req_gid) if req_gid.isdigit() else req_gid,
-                    message=payload_msg,
-                )
-            else:
-                await call_onebot_action(
-                    client,
-                    "send_private_msg",
-                    user_id=int(uid) if uid.isdigit() else uid,
-                    message=build_onebot_text_message(text),
-                )
+                self.logger.error(err)
+                if notify_on_failure:
+                    await self.notify_admins_on_failure(
+                        errors=[err],
+                        wish_date=wish_date,
+                        platform_map=platform_map,
+                        trigger_source="manual",
+                        exclude_private_uids=set() if is_group else {uid},
+                    )
+                return {"ok": False, "error": err}
             self.storage.record_wish(
                 platform_id=pid,
                 wish_date=wish_date,

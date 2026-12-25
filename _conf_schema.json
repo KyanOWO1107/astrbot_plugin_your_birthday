@@ -253,5 +253,30 @@
         "hint": "每次调用 get_stranger_info 后的停顿毫秒数，建议 300~1000ms。"
       }
     }
+  },
+  "notifications": {
+    "description": "异常与发送失败提醒",
+    "type": "object",
+    "hint": "当生日祝福发送失败时，通过 OneBot 私聊提醒管理员（定时窗口内相同错误自动去重，避免刷屏）。",
+    "items": {
+      "notify_admin_on_failure": {
+        "description": "祝福发送失败时通知管理员",
+        "type": "bool",
+        "default": true,
+        "hint": "默认开启。当群聊或私聊祝福发送失败（如风控、禁言或协议报错）时，私聊发送失败摘要给管理员。"
+      },
+      "use_bot_admins": {
+        "description": "自动通知 AstrBot 全局管理员",
+        "type": "bool",
+        "default": true,
+        "hint": "默认开启。自动读取 AstrBot 配置 admins_id 中的 QQ 号作为告警接收人。"
+      },
+      "admin_qq_list": {
+        "description": "自定义提醒管理员（QQ 号列表）",
+        "type": "list",
+        "default": [],
+        "hint": "可选。与全局管理员开启时会去重合并；关闭“自动通知全局管理员”时仅通知此处填写的 QQ 号。"
+      }
+    }
   }
 }

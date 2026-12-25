@@ -74,11 +74,15 @@ class FakePlatformInst:
 
 
 class FakeContext:
-    def __init__(self, platforms: list[FakePlatformInst], llm_fn=None):
+    def __init__(self, platforms: list[FakePlatformInst], llm_fn=None, admins_id=None):
         self._platforms = {p.meta().id: p for p in platforms}
         self.platform_manager = SimpleNamespace(get_insts=lambda: list(self._platforms.values()))
         self._llm_fn = llm_fn
+        self._bot_config = {"admins_id": list(admins_id) if admins_id is not None else ["astrbot"]}
         self.registered_routes: list[tuple[str, list[str]]] = []
+
+    def get_config(self):
+        return self._bot_config
 
     def get_platform_inst(self, pid: str):
         return self._platforms.get(pid)
@@ -473,6 +477,78 @@ class TestBirthdayPlugin(unittest.IsolatedAsyncioTestCase):
                 user_id="3014215221",
             )
         )
+
+    async def test_failure_notification_to_admins_and_dedup(self):
+        cfg = PluginConfig(
+            FakeAstrBotConfig(
+                {
+                    "enable_auto_wish": True,
+                    "schedule": {"wish_time": "09:30", "trigger_window_minutes": 30, "send_interval_seconds": 0},
+                    "channels": {"enable_group_wish": True, "group_list_mode": "whitelist", "group_whitelist": ["2001"]},
+                    "activity": {"enable_activity_filter": False},
+                    "notifications": {
+                        "notify_admin_on_failure": True,
+                        "use_bot_admins": True,
+                        "admin_qq_list": ["888888", "3511344816"],
+                    },
+                }
+            )
+        )
+        self.assertTrue(cfg.notify_admin_on_failure)
+        self.assertTrue(cfg.use_bot_admins)
+
+        now_dt = datetime(2026, 12, 26, 9, 35, tzinfo=cfg.tzinfo)
+        now_ts = int(now_dt.timestamp())
+        self.storage.replace_groups("qq_main", [{"group_id": 2001, "group_name": "测试群", "member_count": 1}], now_ts)
+        self.storage.replace_group_members(
+            "qq_main",
+            "2001",
+            [{"user_id": 1001, "nickname": "Alice", "card": "阿丽丝", "last_sent_time": now_ts}],
+            now_ts,
+        )
+        self.storage.update_user_profile("1001", birthday_month=12, birthday_day=26, now_ts=now_ts)
+
+        class GroupFailClient(FakeOneBotClient):
+            async def call_action(self, action: str, **params):
+                self.calls.append((action, params))
+                if action == "send_group_msg":
+                    return {"status": "failed", "retcode": 1200, "msg": "muted in group", "data": None}
+                return {"message_id": len(self.calls)}
+
+        client = GroupFailClient()
+        # Bot global admins include non-numeric "astrbot" + numeric QQ "3511344816" (duplicates with custom list)
+        ctx = FakeContext([FakePlatformInst("qq_main", client)], admins_id=["astrbot", "3511344816"])
+        wisher = BirthdayWisher(ctx, cfg, self.storage, self.logger, sleep_fn=_no_sleep)
+        self.assertEqual(wisher.resolve_admin_qq_targets(), ["3511344816", "888888"])
+
+        res1 = await wisher.run_daily_wishes(now_dt=now_dt, trigger_source="auto")
+        self.assertEqual(res1["sent_groups"], 0)
+        self.assertEqual(res1["notified_admins"], ["3511344816", "888888"])
+        priv_alerts = [p for act, p in client.calls if act == "send_private_msg"]
+        self.assertEqual([p["user_id"] for p in priv_alerts], [3511344816, 888888])
+        self.assertIn("muted in group", priv_alerts[0]["message"][0]["data"]["text"])
+
+        # Same auto error on same day is deduplicated (no spam)
+        client.calls.clear()
+        res2 = await wisher.run_daily_wishes(now_dt=now_dt, trigger_source="auto")
+        self.assertEqual(res2["notified_admins"], [])
+        self.assertEqual([act for act, _ in client.calls if act == "send_private_msg"], [])
+
+        # Disabled switch sends no alerts even on manual trigger
+        cfg_off = PluginConfig(
+            FakeAstrBotConfig(
+                {
+                    "channels": {"enable_group_wish": True, "group_list_mode": "whitelist", "group_whitelist": ["2001"]},
+                    "activity": {"enable_activity_filter": False},
+                    "notifications": {"notify_admin_on_failure": False},
+                }
+            )
+        )
+        client.calls.clear()
+        wisher_off = BirthdayWisher(ctx, cfg_off, self.storage, self.logger, sleep_fn=_no_sleep)
+        res3 = await wisher_off.run_daily_wishes(now_dt=now_dt, trigger_source="manual")
+        self.assertEqual(res3["notified_admins"], [])
+        self.assertEqual([act for act, _ in client.calls if act == "send_private_msg"], [])
 
     async def test_web_api_overview_manual_birthday_and_list_toggle(self):
         raw_cfg = FakeAstrBotConfig()
