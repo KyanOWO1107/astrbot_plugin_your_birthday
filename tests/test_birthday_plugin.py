@@ -685,6 +685,72 @@ class TestBirthdayPlugin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.calls[-1][0], "send_private_msg")
         self.assertEqual(client.calls[-1][1]["user_id"], 1002)
 
+    async def test_virtual_device_friends_filtered_and_group_card_exposed(self):
+        # NTQQ virtual dataline devices (0x7E000001..0x7E000003) are filtered
+        self.assertTrue(is_virtual_friend_account("2113929217", "我的电脑"))
+        self.assertTrue(is_virtual_friend_account("2113929218", "我的手机"))
+        self.assertTrue(is_virtual_friend_account("2113929219", "我的Pad"))
+        self.assertTrue(is_virtual_friend_account("2854196310", "Q群管家"))
+        # Real user who happens to share that numeric QQ ID with a real nickname is NOT blocked
+        self.assertFalse(is_virtual_friend_account("2113929217", "普通群友"))
+
+        client = FakeOneBotClient(
+            friends=[
+                {"user_id": 2113929217, "nickname": "我的电脑", "remark": ""},
+                {"user_id": 2113929218, "nickname": "我的手机", "remark": ""},
+                {"user_id": 2113929219, "nickname": "我的Pad", "remark": ""},
+                {"user_id": 1001, "nickname": "RealFriend", "remark": "好朋友"},
+            ],
+            groups=[{"group_id": 2001, "group_name": "测试群", "member_count": 2}],
+            group_members={
+                "2001": [
+                    {"user_id": 1001, "nickname": "RealFriend", "card": "群里的昵称", "last_sent_time": 1798200000},
+                    {"user_id": 2854196310, "nickname": "Q群管家", "card": "", "last_sent_time": 1798200000},
+                ]
+            },
+            profiles={"1001": {"user_id": 1001, "nickname": "RealFriend", "birthday_month": 5, "birthday_day": 1}},
+        )
+        ctx = FakeContext([FakePlatformInst("qq_main", client)])
+        cfg = PluginConfig(
+            FakeAstrBotConfig(
+                {
+                    "channels": {
+                        "group_list_mode": "whitelist",
+                        "group_whitelist": ["2001"],
+                        "private_list_mode": "all",
+                    },
+                    "sync": {"request_delay_ms": 0},
+                }
+            )
+        )
+        syncer = OneBotBirthdaySyncer(ctx, cfg, self.storage, self.logger, sleep_fn=_no_sleep)
+        await syncer.sync_all(force=False)
+
+        # Virtual devices never queried via get_stranger_info and never stored in friends
+        queried_uids = [str(p["user_id"]) for act, p in client.calls if act == "get_stranger_info"]
+        self.assertEqual(queried_uids, ["1001"])
+        self.assertEqual([f["user_id"] for f in self.storage.list_friends()], ["1001"])
+
+        # Even if legacy virtual friends existed in DB, overview filters them out and exposes group card
+        self.storage.replace_friends(
+            "qq_main",
+            [
+                {"user_id": 2113929217, "nickname": "我的电脑", "remark": ""},
+                {"user_id": 1001, "nickname": "RealFriend", "remark": "好朋友"},
+            ],
+        )
+        ov = build_dashboard_overview(
+            config=cfg,
+            storage=self.storage,
+            sync_status=syncer.get_status(),
+            now_dt=datetime(2026, 12, 26, 9, 0, tzinfo=cfg.tzinfo),
+        )
+        self.assertEqual([c["user_id"] for c in ov["contacts"]], ["1001"])
+        c0 = ov["contacts"][0]
+        self.assertEqual(c0["nickname"], "RealFriend")
+        self.assertEqual(c0["card"], "群里的昵称")
+        self.assertEqual(c0["groups"][0]["card"], "群里的昵称")
+
 
 if __name__ == "__main__":
     unittest.main()
