@@ -286,9 +286,13 @@ class YourBirthdayPlugin(Star):
         if logs:
             lines.append("• 最近祝福记录：")
             for log in logs:
+                preview = str(log.get("message_preview") or "").replace("\n", " ").strip()
+                if len(preview) > 36:
+                    preview = preview[:36] + "…"
+                preview_part = f"｜{preview}" if preview else ""
                 lines.append(
                     f"  - {log['wish_date']} [{log['channel_type']}:{log['target_id']}] "
-                    f"QQ {log['user_id']} ({log['mode']}/{log['status']})"
+                    f"QQ {log['user_id']} ({log['mode']}/{log['status']}){preview_part}"
                 )
         else:
             lines.append("• 最近祝福记录：暂无")

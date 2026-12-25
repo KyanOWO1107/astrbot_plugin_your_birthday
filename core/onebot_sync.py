@@ -92,9 +92,15 @@ async def call_onebot_action(client: Any, action: str, *, timeout: float = 25.0,
     else:
         res = await coro
 
-    # Unwrap standard OneBot envelope if returned raw
-    if isinstance(res, dict) and "data" in res and ("retcode" in res or "status" in res):
-        return res["data"]
+    # Validate & unwrap standard OneBot envelope if returned raw
+    if isinstance(res, dict) and ("retcode" in res or "status" in res):
+        status = str(res.get("status", "") or "").lower()
+        retcode = res.get("retcode")
+        if status == "failed" or (retcode is not None and retcode != 0):
+            err_msg = res.get("wording") or res.get("message") or res.get("msg") or str(res)
+            raise RuntimeError(f"OneBot {action} 失败 (status={status or 'unknown'}, retcode={retcode}): {err_msg}")
+        if "data" in res:
+            return res["data"]
     return res
 
 

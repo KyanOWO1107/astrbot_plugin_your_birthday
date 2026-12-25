@@ -448,6 +448,32 @@ class TestBirthdayPlugin(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(client.calls[0][0], "send_group_msg")
 
+        # Soft OneBot failure envelope (status=failed / retcode!=0) MUST raise and NOT record wish_logs
+        class SoftFailClient(FakeOneBotClient):
+            async def call_action(self, action: str, **params):
+                self.calls.append((action, params))
+                return {"status": "failed", "retcode": 1200, "msg": "group send blocked", "data": None}
+
+        fail_client = SoftFailClient()
+        fail_ctx = FakeContext([FakePlatformInst("new_qq", fail_client)])
+        fail_wisher = BirthdayWisher(fail_ctx, cfg, self.storage, self.logger, sleep_fn=_no_sleep)
+        res_fail = await fail_wisher.run_daily_wishes(
+            now_dt=datetime(2027, 12, 25, 9, 35, tzinfo=cfg.tzinfo),
+            activity_now_ts=now_ts,
+        )
+        self.assertEqual(res_fail["sent_groups"], 0)
+        self.assertEqual(len(res_fail["errors"]), 1)
+        self.assertIn("group send blocked", res_fail["errors"][0])
+        self.assertFalse(
+            self.storage.has_wished(
+                platform_id="new_qq",
+                wish_date="2027-12-25",
+                channel_type="group",
+                target_id="2001",
+                user_id="3014215221",
+            )
+        )
+
     async def test_web_api_overview_manual_birthday_and_list_toggle(self):
         raw_cfg = FakeAstrBotConfig()
         cfg = PluginConfig(raw_cfg)
