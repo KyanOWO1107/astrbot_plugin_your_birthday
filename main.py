@@ -11,12 +11,13 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, StarTools
 
 from .core.config import PluginConfig
-from .core.onebot_sync import OneBotBirthdaySyncer
+from .core.onebot_sync import OneBotBirthdaySyncer, discover_onebot_platforms
 from .core.rules import (
     days_until_next_birthday,
     extract_effective_birthday,
     format_birthday_text,
     get_zodiac_sign,
+    is_within_trigger_window,
 )
 from .core.scheduler import BirthdayScheduler
 from .core.storage import BirthdayStorage
@@ -61,6 +62,7 @@ class YourBirthdayPlugin(Star):
             storage=self.storage,
             syncer=self.syncer,
             wisher=self.wisher,
+            scheduler=self.scheduler,
             logger=logger,
         )
         self.web_api.register_routes()
@@ -196,13 +198,20 @@ class YourBirthdayPlugin(Star):
 
         summary = await self.wisher.run_daily_wishes(dry_run=dry_run, force=force)
         items = summary.get("items") or []
+        skipped = summary.get("skipped") or []
         errors = summary.get("errors") or []
 
         if not items and not errors:
             hint = "（如今天已发送过，可附加 force 强制重发）" if not force else ""
-            yield event.plain_result(
-                f"今日（{summary['wish_date']}）暂无待发送的符合条件寿星{hint}。"
-            )
+            lines = [f"今日（{summary['wish_date']}）暂无待发送的符合条件寿星{hint}。"]
+            if skipped:
+                lines.append(f"今日已识别但被规则跳过 {len(skipped)} 条：")
+                for s in skipped[:10]:
+                    ch = f"群 {s['target_name']}" if s["channel_type"] == "group" else "私聊"
+                    lines.append(f"• {s['display_name']}（{ch}）：{s['reason_text']}")
+                if len(skipped) > 10:
+                    lines.append(f"... 其余 {len(skipped) - 10} 条已省略")
+            yield event.plain_result("\n".join(lines))
             return
 
         action_label = "【预览模式·未实际发送】" if dry_run else "【手动触发完成】"
@@ -218,8 +227,72 @@ class YourBirthdayPlugin(Star):
             lines.append(f"• [{item['mode']}] {ch}（{names}）：{preview_txt}")
         if len(items) > 10:
             lines.append(f"... 其余 {len(items) - 10} 条已省略")
+        if skipped:
+            lines.append(f"跳过 {len(skipped)} 条今日寿星：")
+            for s in skipped[:6]:
+                ch = f"群 {s['target_name']}" if s["channel_type"] == "group" else "私聊"
+                lines.append(f"  - {s['display_name']}（{ch}）：{s['reason_text']}")
         if errors:
             lines.append("异常：" + "；".join(errors[:5]))
+        yield event.plain_result("\n".join(lines))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @birthday_group.command("status")
+    async def cmd_status(self, event: AstrMessageEvent):
+        """管理员诊断调度器心跳、平台实例、今日拦截原因与最近发送记录。"""
+        dt = datetime.now(self.plugin_config.tzinfo)
+        now_ts = int(dt.timestamp())
+        sched = self.scheduler.get_status()
+        platforms = discover_onebot_platforms(self.context, self.plugin_config.platform_id)
+        pids = [pid for pid, _ in platforms]
+
+        in_win = is_within_trigger_window(dt, self.plugin_config)
+        group_batches, private_targets, skipped = self.wisher.collect_today_targets(
+            today=dt.date(),
+            now_ts=now_ts,
+            active_platform_ids=set(pids) if pids else None,
+            force=False,
+        )
+
+        def _fmt_ts(ts: int | None) -> str:
+            if not ts:
+                return "暂无"
+            return datetime.fromtimestamp(int(ts), tz=self.plugin_config.tzinfo).strftime("%Y-%m-%d %H:%M:%S")
+
+        lines = [
+            f"【生日插件运行诊断】({dt.strftime('%Y-%m-%d %H:%M:%S')} {self.plugin_config.timezone_name})",
+            f"• 调度器：{'运行中' if sched['running'] else '未运行'}｜最近心跳：{_fmt_ts(sched.get('last_tick_at'))}",
+            f"• 自动祝福：{'开启' if self.plugin_config.enable_auto_wish else '关闭'}｜时间：{self.plugin_config.wish_time}（窗口 {self.plugin_config.trigger_window_minutes} 分钟，当前{'在窗口内' if in_win else '未到/已过窗口'}）",
+            f"• 在线 OneBot 实例：{', '.join(pids) if pids else '无'}",
+            f"• 今日实时匹配：群聊待发 {len(group_batches)} 条、私聊待发 {len(private_targets)} 条、跳过 {len(skipped)} 条",
+        ]
+        if skipped:
+            for s in skipped[:6]:
+                ch = f"群 {s['target_name']}" if s["channel_type"] == "group" else "私聊"
+                lines.append(f"  - 跳过 {s['display_name']}（{ch}）：{s['reason_text']}")
+
+        last_run = sched.get("last_run")
+        if isinstance(last_run, dict):
+            lines.append(
+                f"• 最近定时执行：{_fmt_ts(last_run.get('at'))}（目标日 {last_run.get('wish_date')}，"
+                f"发送 {last_run.get('sent_users', 0)} 人次，跳过 {last_run.get('skipped_count', 0)} 条）"
+            )
+            if last_run.get("errors"):
+                lines.append("  - 最近异常：" + "；".join(last_run["errors"][:3]))
+        else:
+            lines.append("• 最近定时执行：尚未触发过定时窗口")
+
+        logs = self.storage.list_recent_wish_logs(limit=5)
+        if logs:
+            lines.append("• 最近祝福记录：")
+            for log in logs:
+                lines.append(
+                    f"  - {log['wish_date']} [{log['channel_type']}:{log['target_id']}] "
+                    f"QQ {log['user_id']} ({log['mode']}/{log['status']})"
+                )
+        else:
+            lines.append("• 最近祝福记录：暂无")
+
         yield event.plain_result("\n".join(lines))
 
     @filter.permission_type(filter.PermissionType.ADMIN)

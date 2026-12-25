@@ -48,9 +48,14 @@ def normalize_id_list(raw: Any) -> list[str]:
     result: list[str] = []
     for item in raw_items:
         text = str(item).strip()
-        if text and text not in seen:
-            seen.add(text)
-            result.append(text)
+        if not text:
+            continue
+        # Support comma / Chinese comma / newline separated entries pasted into a single field
+        for part in text.replace("，", ",").replace("\r", "\n").replace("\n", ",").split(","):
+            cleaned = part.strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                result.append(cleaned)
     return result
 
 
@@ -63,8 +68,8 @@ def normalize_str_list(raw: Any, fallback: list[str]) -> list[str]:
 
 
 def parse_hhmm(value: Any, default: tuple[int, int] = (9, 0)) -> tuple[int, int]:
-    """Parse HH:MM time string safely."""
-    text = str(value or "").strip()
+    """Parse HH:MM time string safely (accepting full-width Chinese colon)."""
+    text = str(value or "").strip().replace("：", ":")
     parts = text.split(":")
     if len(parts) != 2:
         return default

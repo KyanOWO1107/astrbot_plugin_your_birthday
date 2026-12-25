@@ -33,5 +33,6 @@
 - `/birthday today`：查看今天过生日的群友（私聊时查好友）
 - `/birthday upcoming [天数]`：查看未来 N 天内即将过生日的人（默认 14 天）
 - `/birthday sync [force]`（管理员）：手动触发增量同步或强制刷新
-- `/birthday trigger [preview|force]`（管理员）：手动触发今日生日祝福；附加 `preview` 仅预览不发送，附加 `force` 忽略今日防重强制重发
+- `/birthday trigger [preview|force]`（管理员）：手动触发今日生日祝福；附加 `preview` 仅预览不发送并显示被规则跳过的寿星原因，附加 `force` 忽略今日防重强制重发
 - `/birthday wish <QQ号> [group|private|群号] [preview]`（管理员）：向指定 QQ 号手动定向发送或预览一次生日祝福
+- `/birthday status`（管理员）：查看调度器心跳状态、在线 OneBot 实例、今日寿星匹配/跳过明细与最近发送日志

@@ -72,6 +72,7 @@ def build_dashboard_overview(
     config: PluginConfig,
     storage: BirthdayStorage,
     sync_status: dict[str, Any],
+    scheduler_status: dict[str, Any] | None = None,
     now_dt: datetime | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete payload consumed by the embedded AstrBot WebUI."""
@@ -308,6 +309,7 @@ def build_dashboard_overview(
         "recent_logs": storage.list_recent_wish_logs(limit=20),
         "config": config.summary_dict(),
         "sync": sync_status,
+        "scheduler": scheduler_status or {"running": False, "last_tick_at": 0, "last_run": storage.get_meta("last_scheduler_run")},
     }
 
 
@@ -323,12 +325,14 @@ class BirthdayWebAPI:
         syncer: OneBotBirthdaySyncer,
         logger: Any,
         wisher: BirthdayWisher | None = None,
+        scheduler: Any = None,
     ):
         self.context = context
         self.config = config
         self.storage = storage
         self.syncer = syncer
         self.wisher = wisher
+        self.scheduler = scheduler
         self.logger = logger
         self._bg_sync_task: asyncio.Task[Any] | None = None
 
@@ -389,10 +393,12 @@ class BirthdayWebAPI:
         return data if isinstance(data, dict) else {}
 
     async def handle_overview(self):
+        sched_status = self.scheduler.get_status() if self.scheduler is not None else None
         payload = build_dashboard_overview(
             config=self.config,
             storage=self.storage,
             sync_status=self.syncer.get_status(),
+            scheduler_status=sched_status,
         )
         return _ok_response(payload)
 

@@ -94,6 +94,23 @@ def build_group_multi_context(targets: list[BirthdayTarget]) -> dict[str, Any]:
     }
 
 
+def build_onebot_text_message(text: str, *, at_user_id: str = "") -> list[dict[str, Any]]:
+    """Build standard OneBot v11 message segment array matching AstrBot's AiocqhttpMessageEvent."""
+    if at_user_id:
+        return [
+            {"type": "at", "data": {"qq": str(at_user_id)}},
+            {"type": "text", "data": {"text": " " + text}},
+        ]
+    return [{"type": "text", "data": {"text": text}}]
+
+
+def _format_inactive_reason(last_active_ts: int, now_ts: int, active_days: int) -> str:
+    if last_active_ts <= 0:
+        return f"近期未活跃（暂无发言/互动记录，阈值 {active_days} 天）"
+    days_ago = max(0, (now_ts - last_active_ts) // 86400)
+    return f"近期未活跃（上次活跃约 {days_ago} 天前，阈值 {active_days} 天）"
+
+
 class BirthdayWisher:
     """Selects eligible birthday targets, generates messages, and sends via OneBot."""
 
@@ -198,10 +215,11 @@ class BirthdayWisher:
         now_ts: int,
         active_platform_ids: set[str] | None = None,
         force: bool = False,
-    ) -> tuple[dict[tuple[str, str], list[BirthdayTarget]], list[BirthdayTarget]]:
-        """Collect eligible (group_batches, private_targets) for `today`."""
+    ) -> tuple[dict[tuple[str, str], list[BirthdayTarget]], list[BirthdayTarget], list[dict[str, Any]]]:
+        """Collect eligible (group_batches, private_targets, skipped_diagnostics) for `today`."""
         wish_date = today.isoformat()
         leap_policy = self.config.leap_day_policy
+        fallback_pid = next(iter(active_platform_ids)) if active_platform_ids and len(active_platform_ids) == 1 else ""
 
         # Precompute max group last_sent_time per user for friend activity calculation
         all_group_members = self.storage.list_group_members()
@@ -212,122 +230,209 @@ class BirthdayWisher:
             if ts > user_max_group_ts.get(uid, 0):
                 user_max_group_ts[uid] = ts
 
+        skipped: list[dict[str, Any]] = []
         group_batches: dict[tuple[str, str], list[BirthdayTarget]] = {}
-        if self.config.enable_group_wish:
-            for row in all_group_members:
-                pid = str(row["platform_id"])
-                if active_platform_ids is not None and pid not in active_platform_ids:
-                    continue
-                gid = str(row["group_id"])
-                uid = str(row["user_id"])
-                if not is_group_allowed(gid, self.config):
-                    continue
-                if is_user_globally_blocked(uid, self.config):
-                    continue
-                bday = extract_effective_birthday(row)
-                if bday is None or not is_birthday_on_date(bday.month, bday.day, today, leap_policy):
-                    continue
-                last_active = compute_group_member_last_active(
-                    row.get("last_sent_time", 0), row.get("local_last_active", 0)
+
+        for row in all_group_members:
+            bday = extract_effective_birthday(row)
+            if bday is None or not is_birthday_on_date(bday.month, bday.day, today, leap_policy):
+                continue
+
+            pid = str(row["platform_id"])
+            gid = str(row["group_id"])
+            uid = str(row["user_id"])
+            card = str(row.get("card") or "").strip()
+            nickname = str(row.get("nickname") or row.get("user_nickname") or "").strip()
+            display_name = card or nickname or uid
+            group_name = str(row.get("group_name") or gid)
+
+            def _skip_group(code: str, reason_text: str) -> None:
+                skipped.append(
+                    {
+                        "channel_type": "group",
+                        "target_id": gid,
+                        "target_name": group_name,
+                        "user_id": uid,
+                        "display_name": display_name,
+                        "reason": code,
+                        "reason_text": reason_text,
+                    }
                 )
-                ok, reason = check_activity_pass(uid, last_active, now_ts, self.config)
-                if not ok:
+
+            if not self.config.enable_group_wish:
+                _skip_group("group_wish_disabled", "群聊祝福开关未开启")
+                continue
+
+            effective_pid = pid
+            if active_platform_ids is not None and pid not in active_platform_ids:
+                if fallback_pid:
+                    effective_pid = fallback_pid
+                else:
+                    _skip_group("platform_offline", f"平台实例 {pid} 未在线")
                     continue
-                if not force and self.storage.has_wished(
-                    platform_id=pid,
+
+            if not is_group_allowed(gid, self.config):
+                _skip_group("group_not_allowed", f"群 {group_name} 不在当前群聊名单允许范围内")
+                continue
+            if is_user_globally_blocked(uid, self.config):
+                _skip_group("user_blacklisted", "在全局用户黑名单中")
+                continue
+
+            last_active = compute_group_member_last_active(
+                row.get("last_sent_time", 0), row.get("local_last_active", 0)
+            )
+            ok, reason = check_activity_pass(uid, last_active, now_ts, self.config)
+            if not ok:
+                _skip_group("inactive", _format_inactive_reason(last_active, now_ts, self.config.active_days))
+                continue
+
+            if not force and (
+                self.storage.has_wished(
+                    platform_id=effective_pid,
                     wish_date=wish_date,
                     channel_type="group",
                     target_id=gid,
                     user_id=uid,
-                ):
-                    continue
-
-                card = str(row.get("card") or "").strip()
-                nickname = str(row.get("nickname") or row.get("user_nickname") or "").strip()
-                display_name = card or nickname or uid
-                group_batches.setdefault((pid, gid), []).append(
-                    BirthdayTarget(
+                )
+                or (
+                    effective_pid != pid
+                    and self.storage.has_wished(
                         platform_id=pid,
+                        wish_date=wish_date,
+                        channel_type="group",
+                        target_id=gid,
                         user_id=uid,
-                        display_name=display_name,
-                        nickname=nickname or display_name,
-                        card=card,
-                        group_id=gid,
-                        group_name=str(row.get("group_name") or gid),
-                        birth_year=bday.year,
-                        birth_month=bday.month,
-                        birth_day=bday.day,
-                        turning_age=compute_turning_age(bday.year, today),
-                        zodiac=get_zodiac_sign(bday.month, bday.day),
-                        last_active_ts=last_active,
-                        activity_reason=reason,
                     )
                 )
+            ):
+                _skip_group("already_wished", "今日已发送过群祝福")
+                continue
+
+            group_batches.setdefault((effective_pid, gid), []).append(
+                BirthdayTarget(
+                    platform_id=effective_pid,
+                    user_id=uid,
+                    display_name=display_name,
+                    nickname=nickname or display_name,
+                    card=card,
+                    group_id=gid,
+                    group_name=group_name,
+                    birth_year=bday.year,
+                    birth_month=bday.month,
+                    birth_day=bday.day,
+                    turning_age=compute_turning_age(bday.year, today),
+                    zodiac=get_zodiac_sign(bday.month, bday.day),
+                    last_active_ts=last_active,
+                    activity_reason=reason,
+                )
+            )
 
         private_targets: list[BirthdayTarget] = []
-        if self.config.enable_private_wish:
-            for row in self.storage.list_friends():
-                pid = str(row["platform_id"])
-                if active_platform_ids is not None and pid not in active_platform_ids:
-                    continue
-                uid = str(row["user_id"])
-                if not is_private_allowed(uid, self.config):
-                    continue
-                bday = extract_effective_birthday(row)
-                if bday is None or not is_birthday_on_date(bday.month, bday.day, today, leap_policy):
-                    continue
-                last_active = compute_friend_last_active(
-                    row.get("last_private_active", 0),
-                    row.get("last_any_active", 0),
-                    user_max_group_ts.get(uid, 0),
+        for row in self.storage.list_friends():
+            bday = extract_effective_birthday(row)
+            if bday is None or not is_birthday_on_date(bday.month, bday.day, today, leap_policy):
+                continue
+
+            pid = str(row["platform_id"])
+            uid = str(row["user_id"])
+            remark = str(row.get("remark") or "").strip()
+            nickname = str(row.get("nickname") or row.get("user_nickname") or "").strip()
+            display_name = remark or nickname or uid
+
+            def _skip_private(code: str, reason_text: str) -> None:
+                skipped.append(
+                    {
+                        "channel_type": "private",
+                        "target_id": uid,
+                        "target_name": display_name,
+                        "user_id": uid,
+                        "display_name": display_name,
+                        "reason": code,
+                        "reason_text": reason_text,
+                    }
                 )
-                ok, reason = check_activity_pass(uid, last_active, now_ts, self.config)
-                if not ok:
+
+            if not self.config.enable_private_wish:
+                _skip_private("private_wish_disabled", "私聊祝福开关未开启")
+                continue
+
+            effective_pid = pid
+            if active_platform_ids is not None and pid not in active_platform_ids:
+                if fallback_pid:
+                    effective_pid = fallback_pid
+                else:
+                    _skip_private("platform_offline", f"平台实例 {pid} 未在线")
                     continue
-                if not force and self.storage.has_wished(
-                    platform_id=pid,
+
+            if not is_private_allowed(uid, self.config):
+                _skip_private("private_not_allowed", "不在私聊好友允许名单中或已被拉黑")
+                continue
+
+            last_active = compute_friend_last_active(
+                row.get("last_private_active", 0),
+                row.get("last_any_active", 0),
+                user_max_group_ts.get(uid, 0),
+            )
+            ok, reason = check_activity_pass(uid, last_active, now_ts, self.config)
+            if not ok:
+                _skip_private("inactive", _format_inactive_reason(last_active, now_ts, self.config.active_days))
+                continue
+
+            if not force and (
+                self.storage.has_wished(
+                    platform_id=effective_pid,
                     wish_date=wish_date,
                     channel_type="private",
                     target_id=uid,
                     user_id=uid,
-                ):
-                    continue
-
-                remark = str(row.get("remark") or "").strip()
-                nickname = str(row.get("nickname") or row.get("user_nickname") or "").strip()
-                display_name = remark or nickname or uid
-                private_targets.append(
-                    BirthdayTarget(
+                )
+                or (
+                    effective_pid != pid
+                    and self.storage.has_wished(
                         platform_id=pid,
+                        wish_date=wish_date,
+                        channel_type="private",
+                        target_id=uid,
                         user_id=uid,
-                        display_name=display_name,
-                        nickname=nickname or display_name,
-                        card="",
-                        group_id="",
-                        group_name="",
-                        birth_year=bday.year,
-                        birth_month=bday.month,
-                        birth_day=bday.day,
-                        turning_age=compute_turning_age(bday.year, today),
-                        zodiac=get_zodiac_sign(bday.month, bday.day),
-                        last_active_ts=last_active,
-                        activity_reason=reason,
                     )
                 )
+            ):
+                _skip_private("already_wished", "今日已发送过私聊祝福")
+                continue
 
-        return group_batches, private_targets
+            private_targets.append(
+                BirthdayTarget(
+                    platform_id=effective_pid,
+                    user_id=uid,
+                    display_name=display_name,
+                    nickname=nickname or display_name,
+                    card="",
+                    group_id="",
+                    group_name="",
+                    birth_year=bday.year,
+                    birth_month=bday.month,
+                    birth_day=bday.day,
+                    turning_age=compute_turning_age(bday.year, today),
+                    zodiac=get_zodiac_sign(bday.month, bday.day),
+                    last_active_ts=last_active,
+                    activity_reason=reason,
+                )
+            )
+
+        return group_batches, private_targets, skipped
 
     async def run_daily_wishes(
         self,
         *,
         now_dt: datetime | None = None,
+        activity_now_ts: int | None = None,
         dry_run: bool = False,
         force: bool = False,
     ) -> dict[str, Any]:
         """Find and deliver (or preview when dry_run=True) all eligible birthday wishes for today."""
         dt = now_dt or datetime.now(self.config.tzinfo)
         today = dt.date()
-        now_ts = int(dt.timestamp())
+        now_ts = int(activity_now_ts if activity_now_ts is not None else dt.timestamp())
         wish_date = today.isoformat()
 
         platforms = discover_onebot_platforms(self.context, self.config.platform_id)
@@ -341,11 +446,12 @@ class BirthdayWisher:
                 "sent_privates": 0,
                 "sent_users": 0,
                 "items": [],
+                "skipped": [],
                 "errors": ["无在线 OneBot 平台实例"],
             }
 
         active_ids = set(platform_map.keys()) if platform_map else None
-        group_batches, private_targets = self.collect_today_targets(
+        group_batches, private_targets, skipped = self.collect_today_targets(
             today=today,
             now_ts=now_ts,
             active_platform_ids=active_ids,
@@ -366,17 +472,14 @@ class BirthdayWisher:
             try:
                 if len(targets) == 1:
                     text, mode = await self.generate_single_message(targets[0], is_group=True)
-                    if self.config.group_at_single_user:
-                        payload_msg: Any = [
-                            {"type": "at", "data": {"qq": targets[0].user_id}},
-                            {"type": "text", "data": {"text": " " + text}},
-                        ]
-                    else:
-                        payload_msg = text
+                    payload_msg = build_onebot_text_message(
+                        text,
+                        at_user_id=targets[0].user_id if self.config.group_at_single_user else "",
+                    )
                 else:
                     # Multi-person birthday in the same group: always 1 merged message, never individual @
                     text, mode = await self.generate_group_multi_message(targets)
-                    payload_msg = text
+                    payload_msg = build_onebot_text_message(text)
 
                 if not dry_run:
                     if sent_any and interval > 0:
@@ -431,7 +534,7 @@ class BirthdayWisher:
                         client,
                         "send_private_msg",
                         user_id=int(target.user_id) if target.user_id.isdigit() else target.user_id,
-                        message=text,
+                        message=build_onebot_text_message(text),
                     )
                     self.storage.record_wish(
                         platform_id=target.platform_id,
@@ -471,6 +574,7 @@ class BirthdayWisher:
             "sent_privates": sent_privates,
             "sent_users": sent_users,
             "items": items,
+            "skipped": skipped,
             "errors": errors,
         }
 
@@ -585,13 +689,10 @@ class BirthdayWisher:
             if client is None:
                 return {"ok": False, "error": f"平台实例 {pid} 未在线"}
             if is_group:
-                if self.config.group_at_single_user:
-                    payload_msg: Any = [
-                        {"type": "at", "data": {"qq": uid}},
-                        {"type": "text", "data": {"text": " " + text}},
-                    ]
-                else:
-                    payload_msg = text
+                payload_msg = build_onebot_text_message(
+                    text,
+                    at_user_id=uid if self.config.group_at_single_user else "",
+                )
                 await call_onebot_action(
                     client,
                     "send_group_msg",
@@ -603,7 +704,7 @@ class BirthdayWisher:
                     client,
                     "send_private_msg",
                     user_id=int(uid) if uid.isdigit() else uid,
-                    message=text,
+                    message=build_onebot_text_message(text),
                 )
             self.storage.record_wish(
                 platform_id=pid,

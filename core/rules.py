@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import calendar
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from .config import PluginConfig
@@ -181,8 +181,21 @@ def should_sync_friend_profile(user_id: str, config: PluginConfig) -> bool:
 
 
 # ---- Activity Rules ----
+def normalize_unix_ts(ts: Any) -> int:
+    """Normalize unix timestamp to seconds (handles millisecond timestamps)."""
+    try:
+        val = int(ts or 0)
+    except (TypeError, ValueError):
+        return 0
+    if val <= 0:
+        return 0
+    if val > 10_000_000_000:
+        return val // 1000
+    return val
+
+
 def compute_group_member_last_active(last_sent_time: int, local_last_active: int) -> int:
-    return max(int(last_sent_time or 0), int(local_last_active or 0))
+    return max(normalize_unix_ts(last_sent_time), normalize_unix_ts(local_last_active))
 
 
 def compute_friend_last_active(
@@ -191,17 +204,18 @@ def compute_friend_last_active(
     max_group_last_sent_time: int,
 ) -> int:
     return max(
-        int(last_private_active or 0),
-        int(last_any_active or 0),
-        int(max_group_last_sent_time or 0),
+        normalize_unix_ts(last_private_active),
+        normalize_unix_ts(last_any_active),
+        normalize_unix_ts(max_group_last_sent_time),
     )
 
 
 def is_recently_active(last_active_ts: int, now_ts: int, active_days: int) -> bool:
-    if last_active_ts <= 0:
+    ts = normalize_unix_ts(last_active_ts)
+    if ts <= 0:
         return False
     threshold = now_ts - max(1, int(active_days)) * 86400
-    return last_active_ts >= threshold
+    return ts >= threshold
 
 
 def check_activity_pass(user_id: str, last_active_ts: int, now_ts: int, config: PluginConfig) -> tuple[bool, str]:
@@ -214,14 +228,27 @@ def check_activity_pass(user_id: str, last_active_ts: int, now_ts: int, config: 
     return False, "inactive"
 
 
-def is_within_trigger_window(now_dt: datetime, config: PluginConfig) -> bool:
-    """Return True if now_dt is at or after wish_time and inside trigger_window_minutes."""
+def resolve_trigger_window_date(now_dt: datetime, config: PluginConfig) -> date | None:
+    """Return the wish date if now_dt falls inside the daily trigger window (supports midnight rollover)."""
     target_hour, target_minute = config.wish_time_tuple
-    target_dt = now_dt.replace(hour=target_hour, minute=target_minute, second=0, microsecond=0)
-    delta_seconds = (now_dt - target_dt).total_seconds()
-    if delta_seconds < 0:
-        return False
     window_minutes = config.trigger_window_minutes
-    if window_minutes <= 0:
-        return True
-    return delta_seconds <= window_minutes * 60
+
+    today_target = now_dt.replace(hour=target_hour, minute=target_minute, second=0, microsecond=0)
+    delta_today = (now_dt - today_target).total_seconds()
+    if delta_today >= 0:
+        if window_minutes <= 0 or delta_today <= window_minutes * 60:
+            return now_dt.date()
+
+    # Handle trigger windows crossing midnight (e.g. wish_time=23:50, window=30m, now=00:10)
+    if window_minutes > 0:
+        yesterday_target = today_target - timedelta(days=1)
+        delta_yesterday = (now_dt - yesterday_target).total_seconds()
+        if 0 <= delta_yesterday <= window_minutes * 60:
+            return yesterday_target.date()
+
+    return None
+
+
+def is_within_trigger_window(now_dt: datetime, config: PluginConfig) -> bool:
+    """Return True if now_dt is inside the configured trigger window."""
+    return resolve_trigger_window_date(now_dt, config) is not None

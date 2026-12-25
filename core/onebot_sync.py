@@ -77,15 +77,20 @@ def parse_birthday_from_stranger_info(info: dict[str, Any]) -> tuple[int, int, i
     return 0, 0, 0
 
 
-async def call_onebot_action(client: Any, action: str, **params: Any) -> Any:
-    """Invoke a OneBot v11 action across aiocqhttp client variants."""
+async def call_onebot_action(client: Any, action: str, *, timeout: float = 25.0, **params: Any) -> Any:
+    """Invoke a OneBot v11 action across aiocqhttp client variants with timeout protection."""
     api = getattr(client, "api", None)
     if api is not None and callable(getattr(api, "call_action", None)):
-        res = await api.call_action(action, **params)
+        coro = api.call_action(action, **params)
     elif callable(getattr(client, "call_action", None)):
-        res = await client.call_action(action, **params)
+        coro = client.call_action(action, **params)
     else:
         raise RuntimeError("OneBot client does not expose call_action")
+
+    if timeout and timeout > 0:
+        res = await asyncio.wait_for(coro, timeout=timeout)
+    else:
+        res = await coro
 
     # Unwrap standard OneBot envelope if returned raw
     if isinstance(res, dict) and "data" in res and ("retcode" in res or "status" in res):

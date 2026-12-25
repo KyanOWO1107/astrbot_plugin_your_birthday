@@ -202,8 +202,10 @@
     const groupText = cfg.enable_group_wish ? `群聊(${listModeLabel(cfg.group_list_mode)})` : "群聊关闭";
     const privText = cfg.enable_private_wish ? `私聊(${listModeLabel(cfg.private_list_mode)})` : "私聊关闭";
     const actText = cfg.enable_activity_filter ? `近 ${cfg.active_days} 天活跃` : "不限活跃度";
+    const sched = ov.scheduler || {};
+    const schedText = sched.running ? "调度运行中" : "调度未运行";
     document.getElementById("scheduleSummary").textContent =
-      `每日 ${cfg.wish_time} (${cfg.timezone}) · ${groupText} · ${privText} · ${actText}`;
+      `每日 ${cfg.wish_time} (${cfg.timezone}) · ${groupText} · ${privText} · ${actText} · ${schedText}`;
 
     const btn = document.getElementById("btnAutoWish");
     const lbl = document.getElementById("autoWishLabel");
@@ -756,6 +758,7 @@
     const area = document.getElementById("triggerResultArea");
     area.classList.remove("hidden");
     const items = summary.items || [];
+    const skipped = summary.skipped || [];
     const errors = summary.errors || [];
     const title = summary.dry_run
       ? `预览结果（${summary.wish_date}，未实际发送）：群聊 ${summary.sent_groups} 条、私聊 ${summary.sent_privates} 条（共 ${summary.sent_users} 人次）`
@@ -781,6 +784,17 @@
           </div>
         `;
       }).join("");
+    }
+    if (skipped.length > 0) {
+      html += `
+        <div class="trigger-item">
+          <div class="trigger-item-head"><strong>今日被跳过寿星（${skipped.length} 条）</strong></div>
+          <div class="small muted">${skipped.map((s) => {
+            const ch = s.channel_type === "group" ? `群 ${s.target_name}` : "私聊";
+            return `• ${escapeHtml(s.display_name)}（${escapeHtml(ch)}）：${escapeHtml(s.reason_text)}`;
+          }).join("<br/>")}</div>
+        </div>
+      `;
     }
     if (errors.length > 0) {
       html += `<div class="trigger-item"><strong style="color:#d64545">异常信息</strong><div class="small">${errors.map(escapeHtml).join("<br/>")}</div></div>`;

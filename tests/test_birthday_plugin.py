@@ -308,11 +308,18 @@ class TestBirthdayPlugin(unittest.IsolatedAsyncioTestCase):
 
         group_msgs = [p for act, p in client.calls if act == "send_group_msg"]
         self.assertEqual(len(group_msgs), 1)
-        self.assertIsInstance(group_msgs[0]["message"], str)  # plain merged string, no CQ at array
-        self.assertIn("阿丽丝", group_msgs[0]["message"])
-        self.assertIn("卡罗尔", group_msgs[0]["message"])
-        self.assertNotIn("潜水员", group_msgs[0]["message"])
-        self.assertNotIn("机器人", group_msgs[0]["message"])
+        # Standard OneBot v11 text segment array, merged message with NO @ segment
+        self.assertIsInstance(group_msgs[0]["message"], list)
+        self.assertTrue(all(seg["type"] == "text" for seg in group_msgs[0]["message"]))
+        merged_text = "".join(seg["data"]["text"] for seg in group_msgs[0]["message"])
+        self.assertIn("阿丽丝", merged_text)
+        self.assertIn("卡罗尔", merged_text)
+        self.assertNotIn("潜水员", merged_text)
+        self.assertNotIn("机器人", merged_text)
+        # Skipped diagnostics clearly capture why Ghost & OtherBot were filtered
+        skipped_by_uid = {s["user_id"]: s["reason"] for s in summary["skipped"]}
+        self.assertEqual(skipped_by_uid.get("1004"), "inactive")
+        self.assertEqual(skipped_by_uid.get("1005"), "user_blacklisted")
 
         priv_msgs = [p for act, p in client.calls if act == "send_private_msg"]
         self.assertEqual(len(priv_msgs), 1)
@@ -352,7 +359,7 @@ class TestBirthdayPlugin(unittest.IsolatedAsyncioTestCase):
         res = await wisher.run_daily_wishes(now_dt=now_dt)
         self.assertEqual(res["sent_privates"], 1)
         self.assertEqual(captured_provider, ["my_custom_openai"])
-        self.assertEqual(client.calls[0][1]["message"], "LLM定制祝福：生日快乐呀！")
+        self.assertEqual(client.calls[0][1]["message"], [{"type": "text", "data": {"text": "LLM定制祝福：生日快乐呀！"}}])
 
         # Fallback to fixed template when LLM raises
         async def broken_llm(**_kwargs):
@@ -363,7 +370,7 @@ class TestBirthdayPlugin(unittest.IsolatedAsyncioTestCase):
         client.calls.clear()
         res2 = await wisher2.run_daily_wishes(now_dt=datetime(2027, 12, 21, 9, 0, tzinfo=cfg.tzinfo))
         self.assertEqual(res2["sent_privates"], 1)
-        self.assertIn("鲍勃", client.calls[0][1]["message"])
+        self.assertIn("鲍勃", client.calls[0][1]["message"][0]["data"]["text"])
 
     async def test_scheduler_respects_auto_wish_switch_and_window(self):
         client = FakeOneBotClient()
@@ -393,9 +400,53 @@ class TestBirthdayPlugin(unittest.IsolatedAsyncioTestCase):
         r2 = await scheduler.tick_once(now_dt=out_window)
         self.assertFalse(r2["wish_triggered"])
 
-        # Enabled and inside window -> triggers
+        # Enabled and inside window -> triggers and records last_scheduler_run diagnostics
         r3 = await scheduler.tick_once(now_dt=in_window)
         self.assertTrue(r3["wish_triggered"])
+        self.assertIsNotNone(scheduler.get_status()["last_run"])
+
+        # Midnight rollover window (wish_time=23:50, window=30m -> 00:10 next day still triggers)
+        cfg_mid = PluginConfig(
+            FakeAstrBotConfig(
+                {
+                    "enable_auto_wish": True,
+                    "schedule": {"wish_time": "23：50", "trigger_window_minutes": 30},
+                }
+            )
+        )
+        self.assertEqual(cfg_mid.wish_time, "23:50")
+        self.assertTrue(is_within_trigger_window(datetime(2026, 12, 22, 0, 10, tzinfo=cfg_mid.tzinfo), cfg_mid))
+
+    async def test_single_platform_id_fallback_and_nonblocking_sync(self):
+        # Data stored under old platform_id 'old_qq', but currently online adapter is 'new_qq'
+        cfg = PluginConfig(
+            FakeAstrBotConfig(
+                {
+                    "enable_auto_wish": True,
+                    "schedule": {"wish_time": "09:30", "trigger_window_minutes": 30, "send_interval_seconds": 0},
+                    "channels": {"enable_group_wish": True, "group_list_mode": "whitelist", "group_whitelist": ["2001"]},
+                    "activity": {"enable_activity_filter": True, "active_days": 10},
+                }
+            )
+        )
+        now_dt = datetime(2026, 12, 25, 9, 35, tzinfo=cfg.tzinfo)
+        now_ts = int(now_dt.timestamp())
+        self.storage.replace_groups("old_qq", [{"group_id": 2001, "group_name": "测试群", "member_count": 1}], now_ts)
+        self.storage.replace_group_members(
+            "old_qq",
+            "2001",
+            [{"user_id": 3014215221, "nickname": "Mikan_Aki", "card": "Mikan_Aki", "last_sent_time": now_ts - 86400}],
+            now_ts,
+        )
+        self.storage.update_user_profile("3014215221", birthday_year=2003, birthday_month=12, birthday_day=25, now_ts=now_ts)
+
+        client = FakeOneBotClient()
+        ctx = FakeContext([FakePlatformInst("new_qq", client)])
+        wisher = BirthdayWisher(ctx, cfg, self.storage, self.logger, sleep_fn=_no_sleep)
+        summary = await wisher.run_daily_wishes(now_dt=now_dt)
+        self.assertEqual(summary["sent_groups"], 1)
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(client.calls[0][0], "send_group_msg")
 
     async def test_web_api_overview_manual_birthday_and_list_toggle(self):
         raw_cfg = FakeAstrBotConfig()
